@@ -8,7 +8,8 @@ enterprise monitoring or incident-response platform.
 
 This branch benchmarks a Topcoat dashboard on the existing Axum server.
 Cargo embeds the CSS, favicon and Topcoat browser runtime in the binary.
-There is no handwritten JavaScript or TypeScript. Live updates require
+The only custom JavaScript is an inline shortcut that opens and focuses search
+when you press `/`. There is no frontend build step. Live updates require
 JavaScript enabled in the browser and WebSocket upgrades through the proxy.
 See [why we chose Topcoat](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.05%20ADR%200005%20-%20Build%20a%20live%20dashboard%20with%20Topcoat.md) and the
 [benchmark results](docs/20-29%20Maintain%20Iron%20Shield/22%20Performance/22.01%20Compare%20dashboard%20costs.md) for measurements and limits.
@@ -20,7 +21,7 @@ Iron Shield watches the JSON5 configuration file for changes while it runs.
 - Displays configured service links, grouped by section and searchable by name, alias or tag.
 - Probes enabled services and retains a short in-memory uptime history.
 - Pushes availability to the dashboard over WebSockets and keeps `/uptime` available for SSE clients.
-- Lets an operator update the JSON5 configuration from a text editor at `/settings`.
+- Offers Search & filter at bottom left and a Dark, System or Light switch at bottom right. The browser remembers the theme in a cookie.
 - Provides an icon endpoint and best-effort OpenTelemetry uptime metrics and
   usage-event export.
 - Runs as a local process or a container on port `3000` by default.
@@ -51,7 +52,7 @@ Do not commit `config.json5`; it may contain internal service URLs.
 
 - `id` — a unique, permanent identifier for the service. Use letters, numbers,
   hyphens or underscores (up to 64 characters); keep it unchanged when editing
-  the name or URL. The settings editor creates IDs for new services.
+  the name or URL.
 - `name` and `url` — the visible link.
 - `probe_url` — optional HTTP or HTTPS address to check; when omitted, the launch URL is checked.
 - `launcher_only` — set to `true` for a link without monitoring or a status badge.
@@ -63,11 +64,11 @@ Do not commit `config.json5`; it may contain internal service URLs.
   the monitor; update them in the configuration before saving settings.
 - `disabled` — skips uptime monitoring while retaining the launcher link.
 
-The dashboard watches its configuration file for changes. Its settings editor
-therefore requires the mounted file to be writable.
+The dashboard watches its configuration file for changes. To save changes through
+`POST /api/config`, mount the configuration file with write access.
 
 Configuration can also be supplied as TOML by passing a `.toml` file as the
-second command-line argument. The settings editor saves in the original format.
+second command-line argument. The configuration API saves in the original format.
 
 ## OpenTelemetry
 
@@ -144,7 +145,7 @@ acceptance criteria and release gates.
 
 Treat the dashboard configuration as sensitive operational data. Keep secrets
 in the deployment secret manager, not in JSON5/TOML files or Git. Do not
-expose the settings editor publicly. Planned network visibility features are
+expose the configuration API publicly. Planned network visibility features are
 defence in depth; access to the underlying services must remain enforced by
 Nebula and each service itself.
 

@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use topcoat::{
     Result,
     context::{Cx, context},
-    router::{Router, page},
+    router::{Router, content::Form, header, page, response::response_headers},
     runtime::{RuntimeLayer, connected},
     view::{View, component, emit, live, view},
 };
@@ -14,14 +14,18 @@ pub fn dashboard(state: Arc<UptimeState>) -> Router {
     Router::builder()
         .with(state)
         .page(home)
-        .page(settings_page)
-        .route(update_settings)
+        .route(change_theme)
         .layer(RuntimeLayer::new())
         .build()
 }
 
 #[page("/")]
-async fn home(cx: &Cx) -> Result<impl View> {
+async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl View> {
+    let theme = selected_theme(cx);
+    response_headers(cx).append(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
     let state = context::<Arc<UptimeState>>(cx);
     let config = state
         .config
@@ -35,10 +39,21 @@ async fn home(cx: &Cx) -> Result<impl View> {
             .then_with(|| b.pinned.cmp(&a.pinned))
             .then_with(|| a.order.cmp(&b.order))
     });
-    let query = topcoat::runtime::signal(cx, String::new);
+    let tags: std::collections::BTreeSet<_> = sites
+        .iter()
+        .flat_map(|site| site.tags.iter().cloned())
+        .collect();
+    let active_tag = filters.get("tag").cloned().unwrap_or_default();
+    if !active_tag.is_empty() {
+        sites.retain(|site| site.tags.contains(&active_tag));
+    }
+    let query = topcoat::runtime::signal(cx, || filters.get("q").cloned().unwrap_or_default());
+    let card_query = query.clone();
+    // Native popover handles focus, Escape and outside clicks. HTML access keys require modifiers.
+    let shortcut = "if(event.key==='/' && !event.repeat && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.target.closest('input,textarea,select,[contenteditable]')){event.preventDefault();document.getElementById('filters').showPopover();document.getElementById('search').focus()}";
     Ok(view! {
         <!DOCTYPE html>
-        <html lang="en">
+        <html lang="en" data-theme=(theme)>
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -47,13 +62,8 @@ async fn home(cx: &Cx) -> Result<impl View> {
                 <script type="module" src="/static/topcoat.js" data-topcoat-usize-bits=(usize::BITS)></script>
                 <title>(config.site_name)</title>
             </head>
-            <body>
+            <body onkeydown=(shortcut)>
                 <main id="main-content">
-                    <header class="controls">
-                        <input type="search" aria-label="Search services and tags" placeholder="Search services and tags"
-                            @input=$(|e: topcoat::runtime::Event| query.set(e.target.value))>
-                        <a href="/settings">"Settings"</a>
-                    </header>
                     <div id="sites" role="list" aria-label="Monitored sites">
                         (live! {
                             let mut updates = state.updates.subscribe();
@@ -65,7 +75,7 @@ async fn home(cx: &Cx) -> Result<impl View> {
                                         if !site.section.is_empty() && (i == 0 || sites[i-1].section != site.section) {
                                             <h2>(site.section.as_str())</h2>
                                         }
-                                        site_card(site: site, info: snapshot.get(&site.id), query: &query)
+                                        site_card(site: site, info: snapshot.get(&site.id), query: &card_query)
                                     }
                                 }?;
                                 if !connected(cx) { break Ok(token); }
@@ -84,6 +94,56 @@ async fn home(cx: &Cx) -> Result<impl View> {
                             }
                         })
                     </div>
+                    <p class="empty-search" role="status">"No matching services. " <a href="/">"Clear filters"</a></p>
+                    <footer class="dashboard-footer" aria-label="Dashboard controls">
+                        <button class="footer-action" type="button" popovertarget="filters" aria-keyshortcuts="/">
+                            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
+                                <path d="M4 6h16M7 12h10m-7 6h4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"></path>
+                            </svg>
+                            "Search & filter"
+                            <kbd aria-hidden="true">"/"</kbd>
+                        </button>
+                        <form method="post" action="/theme" class="theme-switch" aria-label="Color theme">
+                            <input type="hidden" name="q" :value=$(query.get())>
+                            <input type="hidden" name="tag" value=(active_tag.as_str())>
+                            for (mode, name, path) in [
+                                ("dark","Dark","M20.5 14a9 9 0 0 1-10.5-10.5A9 9 0 1 0 20.5 14Z"),
+                                ("system","System","M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v4m-4 0h8"),
+                                ("light","Light","M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5")
+                            ] {
+                                <button name="theme" value=(mode) type="submit" title=(name) aria-label=(name)
+                                    aria-pressed=(if theme == mode { "true" } else { "false" })>
+                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                        stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d=(path)></path>
+                                    </svg>
+                                </button>
+                            }
+                        </form>
+                    </footer>
+                    <section id="filters" popover="auto" aria-label="Search and filter">
+                        <form action="/" method="get" role="search">
+                            <div class="filter-heading">
+                                <label for="search">"Search & filter"</label>
+                                <button type="button" popovertarget="filters" popovertargetaction="hide" aria-label="Close search">"×"</button>
+                            </div>
+                            <input id="search" type="search" name="q" placeholder="Search services and tags" autocomplete="off" autofocus=(true)
+                                :value=$(query.get()) @input=$(|e: topcoat::runtime::Event| query.set(e.target.value))>
+                            if !tags.is_empty() {
+                                <label for="tag">"Tag"</label>
+                                <select name="tag" id="tag">
+                                    <option value="">"All tags"</option>
+                                    for tag in &tags {
+                                        <option value=(tag.as_str()) selected=(tag.as_str()==active_tag)>(tag.as_str())</option>
+                                    }
+                                </select>
+                            }
+                            <div class="filter-actions">
+                                <a href="/">"Clear filters"</a>
+                                <button class="primary" type="submit">"Apply"</button>
+                            </div>
+                        </form>
+                    </section>
                 </main>
             </body>
         </html>
@@ -117,6 +177,7 @@ async fn site_card(
         site.aliases.join(" "),
         site.tags.join(" ")
     );
+    let search = format!("{search} {}", search.to_lowercase());
     let icon = url::form_urlencoded::Serializer::new("/api/icon?".to_string())
         .append_pair("site", &site.name)
         .finish();
@@ -184,71 +245,48 @@ fn sample_title(entry: &crate::uptime::HistoryEntry) -> String {
     format!("{reason}{latency} · {time}")
 }
 
-#[page("/settings")]
-async fn settings_page(cx: &Cx) -> Result<impl View> {
-    let state = context::<Arc<UptimeState>>(cx);
-    let config = state
-        .config
-        .read()
-        .map_err(|_| std::io::Error::other("config lock"))?
-        .clone();
-    let mut payload = serde_json::to_value(&config)?;
-    payload["clock"] = config.clock.to_string().into();
-    let settings = serde_json::to_string_pretty(&payload)?;
-    Ok(view! {
-        <!DOCTYPE html>
-        <html lang="en">
-            <head>
-                <meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1">
-                <title>"Settings"</title>
-                <link rel="stylesheet" href="/static/main.css">
-            </head>
-            <body>
-                <main>
-                    <form method="post" action="/settings" class="config-editor">
-                        <label for="settings">"Dashboard settings (JSON5)"</label>
-                        <textarea id="settings" name="settings" rows="26" spellcheck="false">(settings)</textarea>
-                        <div class="controls"><a href="/">"Cancel"</a><button type="submit">"Save settings"</button></div>
-                    </form>
-                </main>
-            </body>
-        </html>
-    })
+fn selected_theme(cx: &Cx) -> &'static str {
+    topcoat::router::request::headers(cx)
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .find_map(|cookie| match cookie.trim() {
+            "iron_theme=light" => Some("light"),
+            "iron_theme=system" => Some("system"),
+            "iron_theme=dark" => Some("dark"),
+            _ => None,
+        })
+        .unwrap_or("dark")
 }
 
-#[derive(serde::Deserialize)]
-struct Editor {
-    settings: String,
-}
-
-#[topcoat::router::route(POST "/settings")]
-async fn update_settings(
+#[topcoat::router::route(POST "/theme")]
+async fn change_theme(
     cx: &Cx,
-    form: topcoat::router::content::Form<Editor>,
-) -> Result<(topcoat::router::StatusCode, String)> {
-    use axum::response::IntoResponse;
-    use topcoat::router::{StatusCode, error::see_other};
-    let payload: crate::settings::ConfigUpdate = match json5::from_str(&form.0.settings) {
-        Ok(value) => value,
-        Err(err) => return Ok((StatusCode::BAD_REQUEST, err.to_string())),
+    fields: Form<HashMap<String, String>>,
+) -> Result<topcoat::router::error::SeeOther> {
+    let mode = match fields.get("theme").map(String::as_str) {
+        Some(mode @ ("dark" | "system" | "light")) => mode,
+        _ => return Err(topcoat::router::error::bad_request("Unknown theme").into()),
     };
-    if let Err(err) = payload.validate() {
-        return Ok((StatusCode::BAD_REQUEST, err.to_string()));
+    response_headers(cx).append(
+        header::SET_COOKIE,
+        format!("iron_theme={mode}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax").parse()?,
+    );
+    let mut params = url::form_urlencoded::Serializer::new(String::new());
+    for key in ["q", "tag"] {
+        if let Some(value) = fields.get(key).filter(|v| !v.is_empty()) {
+            params.append_pair(key, value);
+        }
     }
-    let state = context::<Arc<UptimeState>>(cx);
-    let response =
-        crate::settings::save_config(axum::extract::State(Arc::clone(state)), axum::Json(payload))
-            .await
-            .into_response();
-    if response.status().is_success() {
-        return Err(see_other("/").into());
-    }
-    Ok((
-        response.status(),
-        "Could not save the configuration".to_string(),
-    ))
+    let query = params.finish();
+    Ok(topcoat::router::error::see_other(if query.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/?{query}")
+    }))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,25 +419,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn settings_form_saves_and_redirects_to_dashboard() {
+    async fn theme_is_saved_for_this_browser_and_keeps_filters() {
         use topcoat::router::Body;
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let mut state = build_state(build_config("Original", Clock::Hour24));
-        Arc::get_mut(&mut state).unwrap().config_file_path = file.path().into();
-        let app = dashboard(Arc::clone(&state));
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair(
-                "settings",
-                r#"{site_name: "Changed", clock: "24hour", sites: []}"#,
-            )
-            .finish();
-        let request = axum::http::Request::post("/settings")
+        let app = dashboard(build_state(build_config("Dashboard", Clock::None)));
+        let request = axum::http::Request::post("/theme")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from(body))
+            .body(Body::from("theme=system&q=docs&tag=work"))
             .unwrap();
         let response = app.handle(request).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(response.headers()["location"], "/");
-        assert_eq!(state.config.read().unwrap().site_name, "Changed");
+        assert_eq!(response.headers()["location"], "/?q=docs&tag=work");
+        assert!(
+            response.headers()["set-cookie"]
+                .to_str()
+                .unwrap()
+                .starts_with("iron_theme=system;")
+        );
+        let request = axum::http::Request::get("/")
+            .header("cookie", "iron_theme=system")
+            .body(Body::empty())
+            .unwrap();
+        let body = app
+            .handle(request)
+            .await
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains(r#"data-theme="system""#));
+        assert!(html.contains(r#"popovertarget="filters""#));
+        assert!(!html.contains("/settings"));
     }
 }

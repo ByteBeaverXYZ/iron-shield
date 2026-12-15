@@ -1,4 +1,4 @@
-/* Sites + uptime widgets (uptime.ts) */
+/* Sites and uptime history */
 #sites {
     display: flex;
     flex-wrap: wrap;
@@ -420,7 +420,7 @@
 .site-icon svg { width: 1.25rem; height: 1.25rem; }
 .site-favicon { width: 1.5rem; height: 1.5rem; object-fit: contain; }
 .site-favicon[hidden] { display: none; }
-.site-card .site-name:hover { text-decoration: underline; }
+.site-card:not([data-status="down"]) .site-name:hover { text-decoration: underline; }
 .uptime, .uptime.up, .uptime.down, .uptime.loading, .uptime.unknown, .uptime.disabled {
     background: transparent;
     border: 0;
@@ -478,4 +478,124 @@
     .site-card .site-name { font-size: 1rem; }
     .tags-inline { justify-content: flex-end; max-width: 6rem; }
     #sites { max-width: none; }
+}
+
+.dashboard-footer {
+    margin-top: auto;
+    padding-top: 3rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.footer-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0.45rem 0.65rem;
+    border: 1px solid transparent;
+    border-radius: 0.6rem;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+}
+
+.footer-action:hover, .footer-action:focus-visible {
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+}
+
+.footer-action:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+}
+
+.footer-action kbd {
+    padding: 0 0.35rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.25rem;
+    font: inherit;
+    font-size: 0.75rem;
+}
+
+#sites h2 { grid-column: 1 / -1; }
+#sites h2:not(:has(+ .site-card)) { display: none; }
+.site-card[data-status="down"] .site-name {
+    cursor: default;
+    text-decoration: none;
+}
+.site-card[data-status="down"] .site-name:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 3px;
+}
+.site-card[data-status="down"]:hover .uptime { opacity: 0; }
+.site-card[data-status="down"]:focus-within .uptime { opacity: 1; }
+.history-bar-wrapper { min-width: 0; }
+.history-bar { max-width: 100%; }
+.tag { overflow-wrap: anywhere; }
+
+.dashboard-footer { padding-bottom: env(safe-area-inset-bottom); }
+.theme-switch {
+    display: flex;
+    gap: 0.125rem;
+    padding: 0.15rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.75rem;
+}
+.theme-switch button, .filter-heading button {
+    display: grid;
+    place-items: center;
+    width: 2.45rem;
+    height: 2.35rem;
+    border: 0;
+    border-radius: .55rem;
+    background: transparent;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+}
+.theme-switch button:hover, .filter-heading button:hover { background: var(--color-surface); }
+.theme-switch button[aria-pressed="true"] {
+    color: var(--color-accent-primary);
+    background: var(--color-bg-tertiary);
+}
+#filters {
+    position: fixed;
+    inset: auto auto calc(4.75rem + env(safe-area-inset-bottom)) max(1rem, 50vw - 32rem);
+    width: min(24rem, 100vw - 2rem);
+    max-height: calc(100dvh - 6rem);
+    overflow: auto;
+    padding: 1rem 1.25rem 1.25rem;
+    border: 1px solid var(--color-border);
+    border-radius: 1rem;
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+    box-shadow: 0 14px 46px rgb(0 0 0 / 20%);
+}
+.filter-heading, .filter-actions { display: flex; align-items: center; justify-content: space-between; }
+.filter-heading label { font-size: 1.1rem; font-weight: 600; color: inherit; text-transform: none; }
+.filter-heading button { font-size: 1.5rem; }
+#filters input, #filters select { width: 100%; margin: .4rem 0 1rem; }
+#filters input::placeholder { color: var(--color-text-secondary); }
+.filter-actions { font-size: .9rem; }
+.filter-actions button {
+    background: var(--color-accent-primary);
+    color: var(--color-bg-primary);
+    padding: .65rem 1.25rem;
+    border-radius: .6rem;
+    font: inherit;
+    font-weight: 600;
+    border: none;
+    cursor: pointer;
+}
+.empty-search { text-align: center; color: var(--color-text-secondary); }
+#sites:has(.site-card:not([hidden])) + .empty-search { display: none; }
+@media (max-width: 420px) {
+    .dashboard-footer { gap: .25rem; }
+    .footer-action { padding-inline: .2rem; gap: .3rem; }
+    .footer-action kbd { display: none; }
+    .theme-switch button { width: 2.5rem; height: 2.5rem; }
 }

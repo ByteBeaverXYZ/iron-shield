@@ -2,7 +2,7 @@
 //!
 //! This library provides the core functionality for the Iron Shield dashboard application.
 //! Iron Shield is a customizable launcher & uptime monitor with a minimal UI that displays
-//! a clock and a list of bookmarked websites with their current status.
+//! a list of bookmarked websites with their current status.
 //!
 //! ## Overview
 //!
@@ -77,8 +77,7 @@ pub mod config;
 /// Index page generation module
 ///
 /// Responsible for rendering the main dashboard page. This module combines configuration
-/// data with a template to generate the HTML for the main dashboard view, including
-/// site bookmarks and current time display.
+/// data with live Topcoat views for service links and uptime history.
 pub mod index;
 
 /// Favicon discovery and serving.

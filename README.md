@@ -6,23 +6,29 @@ or household a fast start page for internal and external services, with the
 most recent availability visible at a glance. It is not intended as an
 enterprise monitoring or incident-response platform.
 
-The application is written in Rust with Axum, renders its initial page on the
-server, and bundles a small TypeScript frontend with esbuild. Configuration is
-kept in a JSON5 file and changes are watched while the application is running.
+This branch benchmarks a Topcoat dashboard on the existing Axum server.
+Cargo embeds the CSS, favicon and Topcoat browser runtime in the binary.
+The only custom JavaScript is an inline shortcut that opens and focuses search
+when you press `/`. There is no frontend build step. Live updates require
+JavaScript enabled in the browser and WebSocket upgrades through the proxy.
+See [why we chose Topcoat](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.05%20ADR%200005%20-%20Build%20a%20live%20dashboard%20with%20Topcoat.md) and the
+[benchmark results](docs/20-29%20Maintain%20Iron%20Shield/22%20Performance/22.01%20Compare%20dashboard%20costs.md) for measurements and limits.
+
+Iron Shield watches the JSON5 configuration file for changes while it runs.
 
 ## What it does today
 
-- Displays configured service links, grouped by category and filterable by tag.
+- Displays configured service links, grouped by section and searchable by name, alias or tag.
 - Probes enabled services and retains a short in-memory uptime history.
-- Streams availability updates to the browser using Server-Sent Events.
-- Lets an operator update the JSON5 configuration from the dashboard.
+- Pushes availability to the dashboard over WebSockets and keeps `/uptime` available for SSE clients.
+- Offers Search & filter at bottom left and a Dark, System or Light switch at bottom right. The browser remembers the theme in a cookie.
 - Provides an icon endpoint and best-effort OpenTelemetry uptime metrics and
   usage-event export.
 - Runs as a local process or a container on port `3000` by default.
 
 ## Quick start
 
-Install the Rust toolchain named in `rust-toolchain.toml`, Node.js, and
+Install the Rust toolchain named in `rust-toolchain.toml` and
 [`just`](https://github.com/casey/just). Then create a local configuration and
 start the dashboard:
 
@@ -46,7 +52,7 @@ Do not commit `config.json5`; it may contain internal service URLs.
 
 - `id` — a unique, permanent identifier for the service. Use letters, numbers,
   hyphens or underscores (up to 64 characters); keep it unchanged when editing
-  the name or URL. The settings editor creates IDs for new services.
+  the name or URL.
 - `name` and `url` — the visible link.
 - `probe_url` — optional HTTP or HTTPS address to check; when omitted, the launch URL is checked.
 - `launcher_only` — set to `true` for a link without monitoring or a status badge.
@@ -58,11 +64,11 @@ Do not commit `config.json5`; it may contain internal service URLs.
   the monitor; update them in the configuration before saving settings.
 - `disabled` — skips uptime monitoring while retaining the launcher link.
 
-The dashboard watches its configuration file for changes. Its settings editor
-therefore requires the mounted file to be writable.
+The dashboard watches its configuration file for changes. To save changes through
+`POST /api/config`, mount the configuration file with write access.
 
 Configuration can also be supplied as TOML by passing a `.toml` file as the
-second command-line argument. The settings editor saves in the original format.
+second command-line argument. The configuration API saves in the original format.
 
 ## OpenTelemetry
 
@@ -82,7 +88,7 @@ signals skipped or combined into a newer snapshot; it resets at restart and is
 exported after the collector recovers. It does not count failed HTTP requests.
 Requests have a five-second timeout. Metrics are best effort and no retry or
 authentication headers are configured; use a local collector or proxy if needed.
-Site-open events use the separate OTLP logs exporter configured through
+The click API remains available, although this dashboard does not submit click events. It uses the separate OTLP logs exporter configured through
 `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` (full URL) or `OTEL_EXPORTER_OTLP_ENDPOINT`
 (base URL), with optional `OTEL_EXPORTER_OTLP_LOGS_HEADERS`.
 
@@ -90,9 +96,9 @@ Site-open events use the separate OTLP logs exporter configured through
 
 | Command | Purpose |
 | --- | --- |
-| `just run` | Build frontend assets and serve the app locally. |
-| `just build` | Build frontend assets and compile the application. |
-| `just test` | Build frontend assets and run Rust tests. |
+| `just run` | Compile and serve the app locally. |
+| `just build` | Compile the application. |
+| `just test` | Run Rust tests. |
 | `just check` | Format, lint, and test everything, including browser-test dependencies. |
 | `just ci` | Fast, hermetic CI gate: formatting check, fast linting, and fast tests. |
 | `just test-browser` | Run the optional Playwright browser test lane. |
@@ -108,10 +114,12 @@ docker run --rm -p 3000:3000 \
 
 ## Project docs
 
-- [Development and container builds](docs/development.md)
-- [Implementation roadmap](docs/implementation-roadmap.md)
-- [Operator setup checklist](docs/human-setup-checklist.md)
-- [Architecture decisions](docs/adr/)
+- [00.00 JDex — find a guide by task](docs/00%20System%20Management/00%20JDex/00.00%20JDex.md)
+- [11.01 Build and run the dashboard](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.01%20Build%20and%20run%20the%20dashboard.md)
+- [11.02 Prepare a deployment](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.02%20Prepare%20a%20deployment.md)
+- [21.05 Understand the Topcoat decision](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.05%20ADR%200005%20-%20Build%20a%20live%20dashboard%20with%20Topcoat.md)
+- [22.01 Compare dashboard costs](docs/20-29%20Maintain%20Iron%20Shield/22%20Performance/22.01%20Compare%20dashboard%20costs.md)
+- [23.01 Plan the next release](docs/20-29%20Maintain%20Iron%20Shield/23%20Planning/23.01%20Plan%20the%20next%20release.md)
 - [Current terminology](CONTEXT.md)
 - [Near-term work](TODO.md)
 
@@ -137,7 +145,7 @@ acceptance criteria and release gates.
 
 Treat the dashboard configuration as sensitive operational data. Keep secrets
 in the deployment secret manager, not in JSON5/TOML files or Git. Do not
-expose the settings editor publicly. Planned network visibility features are
+expose the configuration API publicly. Planned network visibility features are
 defence in depth; access to the underlying services must remain enforced by
 Nebula and each service itself.
 

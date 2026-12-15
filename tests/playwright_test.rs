@@ -33,8 +33,8 @@ fn port_or_skip(test_name: &str) -> Option<u16> {
 
 // Helper function to start the Iron Shield server
 fn start_server(port: u16, config_file: Option<&PathBuf>) -> Child {
-    let mut command = Command::new("cargo");
-    command.args(["run", "--", &port.to_string()]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_iron_shield"));
+    command.arg(port.to_string());
 
     if let Some(path) = config_file {
         command.arg(
@@ -67,7 +67,8 @@ async fn test_server_startup() {
         return;
     };
     // Start the server in a separate process
-    let mut server_process = start_server(port, None);
+    let fixture = PathBuf::from("tests/fixtures/container.json5");
+    let mut server_process = start_server(port, Some(&fixture));
 
     // Wait for the server to be ready
     wait_for_server_ready(port).await;
@@ -75,7 +76,7 @@ async fn test_server_startup() {
     // Test that the server responds to HTTP requests
     let response = reqwest::get(format!("http://localhost:{port}")).await;
     assert!(response.is_ok());
-    let _status = response.expect("Failed to get HTTP response").status();
+    assert!(response.unwrap().status().is_success());
     // Terminate the server process
     server_process
         .kill()
@@ -200,11 +201,8 @@ async fn integration_start_up() {
         .await
         .expect("Failed to navigate to page in Playwright test");
 
-    // 5. Wait for 1 minute for sse events and 6. See the uptime for Google should be 100%
-    // This selector looks for a div that contains the text 'Google' and then within that div,
-    // it looks for any element that contains the text '100%'.
-    // This implicitly checks if JavaScript is running and SSE events have updated the UI.
-    page.wait_for_selector_builder("div:has-text('Google') >> text='100%'")
+    // The initial probe can complete either before or after the first render.
+    page.wait_for_selector_builder("[data-site-id=google] .history-bar.up")
         .timeout(60000.0) // 1 minute timeout
         .wait_for_selector()
         .await

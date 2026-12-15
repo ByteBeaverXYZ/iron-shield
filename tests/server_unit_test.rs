@@ -23,7 +23,7 @@ async fn find_available_port() -> Option<u16> {
                         .local_addr()
                         .expect("Failed to get local address of listener")
                         .port(),
-                )
+                );
             }
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
                 eprintln!(
@@ -99,18 +99,20 @@ async fn test_server_starts_and_serves_index() {
 
     assert_eq!(response.status(), StatusCode::OK);
 
-    for asset in ["main.js", "main.css", "favicon.svg"] {
+    for asset in ["topcoat.js", "main.css", "favicon.svg"] {
         let response = client
             .get(format!("{server_address}/static/{asset}"))
             .send()
             .await
             .expect("Failed to request bundled asset");
         assert_eq!(response.status(), StatusCode::OK, "missing {asset}");
-        assert!(!response
-            .bytes()
-            .await
-            .expect("Failed to read asset")
-            .is_empty());
+        assert!(
+            !response
+                .bytes()
+                .await
+                .expect("Failed to read asset")
+                .is_empty()
+        );
     }
 
     // Trigger graceful shutdown

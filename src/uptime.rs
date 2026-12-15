@@ -6,7 +6,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
-use tokio_stream::{wrappers::BroadcastStream, StreamExt};
+use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
@@ -743,16 +743,16 @@ fn apply_final_status(
 ) {
     let mut replaced = false;
 
-    if let Some(last) = site_history.back_mut() {
-        if last.status == UptimeStatus::Loading {
-            *last = HistoryEntry {
-                timestamp: unix_now(),
-                failure,
-                status: final_status,
-                response_time_ms,
-            };
-            replaced = true;
-        }
+    if let Some(last) = site_history.back_mut()
+        && last.status == UptimeStatus::Loading
+    {
+        *last = HistoryEntry {
+            timestamp: unix_now(),
+            failure,
+            status: final_status,
+            response_time_ms,
+        };
+        replaced = true;
     }
 
     if !replaced {
@@ -944,7 +944,7 @@ mod tests {
     #[tokio::test]
     async fn monitoring_continues_without_clients_and_clients_do_not_start_probes() {
         use axum::response::IntoResponse;
-        use axum::{routing::head, Router};
+        use axum::{Router, routing::head};
         use http_body_util::BodyExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1054,9 +1054,11 @@ mod tests {
         drop((body, second));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(count.load(Ordering::SeqCst), 1);
-        assert!(snapshot_current_histories(&state)
-            .iter()
-            .all(|entry| entry.site_id != "launcher"));
+        assert!(
+            snapshot_current_histories(&state)
+                .iter()
+                .all(|entry| entry.site_id != "launcher")
+        );
         // Start a slow check after the first fast one, so it is still running
         // when the fast service is due again.
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1097,8 +1099,8 @@ mod tests {
 
     #[tokio::test]
     async fn probe_targets_fallback_and_paused_services_are_respected() {
-        use axum::{extract::Path, routing::head, Router};
-        use tokio::sync::{mpsc, Semaphore};
+        use axum::{Router, extract::Path, routing::head};
+        use tokio::sync::{Semaphore, mpsc};
 
         let (started, mut starts) = mpsc::unbounded_channel();
         let release = Arc::new(Semaphore::new(0));
@@ -1204,9 +1206,11 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(!state.history.read().unwrap()["separate"]
-            .iter()
-            .any(|entry| entry.status == UptimeStatus::Up));
+        assert!(
+            !state.history.read().unwrap()["separate"]
+                .iter()
+                .any(|entry| entry.status == UptimeStatus::Up)
+        );
         assert!(
             tokio::time::timeout(Duration::from_millis(100), starts.recv())
                 .await
@@ -1236,9 +1240,9 @@ mod tests {
 
     #[tokio::test]
     async fn scheduling_limits_concurrency_and_finishes_queued_sites() {
-        use axum::{extract::Path, routing::head, Router};
+        use axum::{Router, extract::Path, routing::head};
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::sync::{mpsc, Semaphore};
+        use tokio::sync::{Semaphore, mpsc};
 
         let active = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
@@ -1601,7 +1605,7 @@ mod tests {
 
     #[tokio::test]
     async fn response_time_is_only_recorded_for_successful_probes() {
-        use axum::{http::StatusCode, routing::head, Router};
+        use axum::{Router, http::StatusCode, routing::head};
 
         let app = Router::new()
             .route("/up", head(|| async { StatusCode::OK }))
@@ -1690,7 +1694,7 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_local_probe_times_out_with_timeout_category() {
-        use axum::{routing::head, Router};
+        use axum::{Router, routing::head};
         let (started, received) = tokio::sync::oneshot::channel();
         let started = Arc::new(std::sync::Mutex::new(Some(started)));
         let app = Router::new().route(

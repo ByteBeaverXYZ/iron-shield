@@ -1,4 +1,4 @@
-use notify::{recommended_watcher, Event, EventKind, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecursiveMode, Watcher, recommended_watcher};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::fs;
@@ -277,15 +277,17 @@ impl Config {
 
         let mut ids = std::collections::HashSet::new();
         for site in &config.sites {
-            if let Some(target) = &site.probe_url {
-                if !valid_probe_url(target) {
-                    return Err(crate::error::IronShieldError::from(
-                        "Probe URL must be a valid HTTP or HTTPS URL",
-                    ));
-                }
+            if let Some(target) = &site.probe_url
+                && !valid_probe_url(target)
+            {
+                return Err(crate::error::IronShieldError::from(
+                    "Probe URL must be a valid HTTP or HTTPS URL",
+                ));
             }
             if !valid_site_id(&site.id) || !ids.insert(&site.id) {
-                return Err(crate::error::IronShieldError::from("Service IDs must be unique and contain only letters, numbers, hyphens or underscores"));
+                return Err(crate::error::IronShieldError::from(
+                    "Service IDs must be unique and contain only letters, numbers, hyphens or underscores",
+                ));
             }
         }
 

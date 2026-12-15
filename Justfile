@@ -1,20 +1,16 @@
 default: check
 
-frontend:
-    npm --prefix frontend ci
-    npm --prefix frontend run build
-
-build: frontend
+build:
     cargo build
 
-run: frontend
+run:
     cargo run
 
-test: frontend
+test:
     cargo test
 
 # Fast, hermetic checks intended for local development and pull requests.
-test-fast: frontend
+test-fast:
     cargo test --lib --test server_unit_test --test settings_unit_test
 
 # Browser coverage currently provisions a browser and reaches an external service.

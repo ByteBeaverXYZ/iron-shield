@@ -1,4 +1,4 @@
-use crate::uptime::{snapshot_current_histories, UptimeState, UptimeStatus};
+use crate::uptime::{UptimeState, UptimeStatus, snapshot_current_histories};
 use axum::{
     extract::{Extension, Json, State},
     http::StatusCode,
@@ -126,10 +126,10 @@ fn uptime_metrics_payload(
 ) -> Option<opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest> {
     use opentelemetry_proto::tonic::{
         collector::metrics::v1::ExportMetricsServiceRequest,
-        common::v1::{any_value, AnyValue, KeyValue},
+        common::v1::{AnyValue, KeyValue, any_value},
         metrics::v1::{
-            metric, number_data_point, AggregationTemporality, Gauge, Metric, NumberDataPoint,
-            ResourceMetrics, ScopeMetrics, Sum,
+            AggregationTemporality, Gauge, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics,
+            Sum, metric, number_data_point,
         },
     };
     let config = state.config.read().ok()?.clone();
@@ -253,14 +253,14 @@ pub async fn track_site_click(
         return (StatusCode::BAD_REQUEST, "Unknown site").into_response();
     }
 
-    if let Some(provider) = &usage.0 {
-        if let Ok(config) = state.config.read() {
-            emit_site_opened(
-                provider,
-                config.site_name.clone(),
-                payload.site_name.clone(),
-            );
-        }
+    if let Some(provider) = &usage.0
+        && let Ok(config) = state.config.read()
+    {
+        emit_site_opened(
+            provider,
+            config.site_name.clone(),
+            payload.site_name.clone(),
+        );
     }
 
     StatusCode::ACCEPTED.into_response()
@@ -279,7 +279,7 @@ pub fn telemetry_destination(state: &Arc<UptimeState>) -> Option<(String, String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{routing::post, Router};
+    use axum::{Router, routing::post};
     use std::{collections::HashMap, path::PathBuf, sync::RwLock, time::Duration};
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
@@ -331,14 +331,18 @@ mod tests {
         assert_ne!(records[0].time_unix_nano, 0);
         let attributes = &records[0].attributes;
         assert_eq!(attributes.len(), 2);
-        assert!(attributes
-            .iter()
-            .any(|attribute| attribute.key == "site.name"
-                && format!("{:?}", attribute.value).contains("Example")));
-        assert!(attributes
-            .iter()
-            .any(|attribute| attribute.key == "dashboard.name"
-                && format!("{:?}", attribute.value).contains("Dashboard")));
+        assert!(
+            attributes
+                .iter()
+                .any(|attribute| attribute.key == "site.name"
+                    && format!("{:?}", attribute.value).contains("Example"))
+        );
+        assert!(
+            attributes
+                .iter()
+                .any(|attribute| attribute.key == "dashboard.name"
+                    && format!("{:?}", attribute.value).contains("Dashboard"))
+        );
         server.abort();
     }
     fn metrics_state(endpoint: String) -> Arc<UptimeState> {
@@ -462,7 +466,7 @@ mod tests {
     async fn coalesced_updates_are_counted_after_collector_recovers() {
         use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
         use opentelemetry_proto::tonic::metrics::v1::{
-            metric::Data, number_data_point::Value, AggregationTemporality,
+            AggregationTemporality, metric::Data, number_data_point::Value,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (sender, mut receiver) = mpsc::unbounded_channel();

@@ -1,233 +1,254 @@
-use crate::settings::{ConfigUpdate, SiteUpdate};
-use crate::uptime::UptimeState;
-use askama::Template;
-use axum::{
-    extract::State,
-    http::StatusCode,
-    response::{Html, IntoResponse},
+//! Server-rendered dashboard with one connected render per browser tab.
+use crate::config::Site;
+use crate::uptime::{UptimeHistory, UptimeState, UptimeStatus, snapshot_current_histories};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use topcoat::{
+    Result,
+    context::{Cx, context},
+    router::{Router, page},
+    runtime::{RuntimeLayer, connected},
+    view::{View, component, emit, live, view},
 };
-use std::sync::Arc;
-use tracing::error;
 
-/// Template structure for the index page
-///
-/// This struct is used by the Askama templating engine to render the main dashboard page.
-/// It contains all the necessary data needed to populate the HTML template, including
-/// the application configuration and the current time for display purposes.
-///
-/// # Fields
-///
-/// * `config` - The application configuration containing site name, clock format, and monitored sites
-/// * `current_time` - The current UTC time as a formatted string for display in the template
-///
-/// # Examples
-///
-/// ```
-/// use iron_shield::config::{Config, Clock, Site};
-/// use iron_shield::index::IndexTemplate;
-/// use iron_shield::utils;
-///
-/// let config = Config {
-///     site_name: "My Dashboard".to_string(),
-///     clock: Clock::Hour24,
-///     opentelemetry_endpoint: None,
-///     sites: vec![Site {
-/// #     id: "example".into(), probe_url: None, launcher_only: false, section: String::new(), pinned: false, order: 0, short_label: None, aliases: vec![],
-///         name: "Example".to_string(),
-///         url: "https://example.com".to_string(),
-///         category: "Web".to_string(),
-///         tags: vec!["important".to_string()],
-///         monitor_interval_secs: iron_shield::config::DEFAULT_MONITOR_INTERVAL_SECS,
-///         disabled: false,
-///         uptime_percentage: 99.5,
-///     }],
-/// };
-///
-/// let current_time = utils::get_current_time_string();
-/// // Note: IndexTemplate is used internally by the generate_index function
-/// // and is not typically constructed directly in user code
-/// ```
-#[derive(Template)]
-#[template(path = "index.html")]
-pub struct IndexTemplate {
-    /// Application configuration containing site information and settings
-    config: crate::config::Config,
-    /// Current UTC time as a formatted string for display in the template
-    /// JSON representation of the configuration for the frontend settings modal
-    config_json: String,
-    /// Maximum number of uptime history entries shown in the UI
-    max_history_entries: usize,
-    sections: Vec<Section>,
-    snapshot: Vec<crate::uptime::UptimeHistory>,
+pub fn dashboard(state: Arc<UptimeState>) -> Router {
+    Router::builder()
+        .with(state)
+        .page(home)
+        .page(settings_page)
+        .route(update_settings)
+        .layer(RuntimeLayer::new())
+        .build()
 }
 
-impl IndexTemplate {
-    fn status(&self, id: &str) -> &'static str {
-        use crate::uptime::UptimeStatus;
-        match self
-            .snapshot
-            .iter()
-            .find(|item| item.site_id == id)
-            .map(|item| item.status)
-        {
-            Some(UptimeStatus::Up) => "Up",
-            Some(UptimeStatus::Down) => "Down",
-            Some(UptimeStatus::Stale) => "Stale",
-            Some(UptimeStatus::Disabled) => "Paused",
-            _ => "Unknown",
-        }
+#[page("/")]
+async fn home(cx: &Cx) -> Result<impl View> {
+    let state = context::<Arc<UptimeState>>(cx);
+    let config = state
+        .config
+        .read()
+        .map_err(|_| std::io::Error::other("config lock"))?
+        .clone();
+    let mut sites = config.sites;
+    sites.sort_by(|a, b| {
+        a.section
+            .cmp(&b.section)
+            .then_with(|| b.pinned.cmp(&a.pinned))
+            .then_with(|| a.order.cmp(&b.order))
+    });
+    let query = topcoat::runtime::signal(cx, String::new);
+    Ok(view! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <meta charset="utf-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1">
+                <link rel="icon" href="/static/favicon.svg">
+                <link rel="stylesheet" href="/static/main.css">
+                <script type="module" src="/static/topcoat.js" data-topcoat-usize-bits=(usize::BITS)></script>
+                <title>(config.site_name)</title>
+            </head>
+            <body>
+                <main id="main-content">
+                    <header class="controls">
+                        <input type="search" aria-label="Search services and tags" placeholder="Search services and tags"
+                            @input=$(|e: topcoat::runtime::Event| query.set(e.target.value))>
+                        <a href="/settings">"Settings"</a>
+                    </header>
+                    <div id="sites" role="list" aria-label="Monitored sites">
+                        (live! {
+                            let mut updates = state.updates.subscribe();
+                            loop {
+                                let snapshot: HashMap<_, _> = snapshot_current_histories(state)
+                                    .into_iter().map(|item| (item.site_id.clone(), item)).collect();
+                                let token = emit! {
+                                    for (i, site) in sites.iter().enumerate() {
+                                        if !site.section.is_empty() && (i == 0 || sites[i-1].section != site.section) {
+                                            <h2>(site.section.as_str())</h2>
+                                        }
+                                        site_card(site: site, info: snapshot.get(&site.id), query: &query)
+                                    }
+                                }?;
+                                if !connected(cx) { break Ok(token); }
+                                tokio::select! {
+                                    () = state.shutdown_token.cancelled() => break Ok(token),
+                                    event = updates.recv() => {
+                                        if matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                                            break Ok(token);
+                                        }
+                                    }
+                                }
+                                // Collapse simultaneous probes. Subscribe before reading the
+                                // next snapshot so even lagging tabs resume at current state.
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                                updates = updates.resubscribe();
+                            }
+                        })
+                    </div>
+                </main>
+            </body>
+        </html>
+    })
+}
+
+fn label(status: UptimeStatus) -> &'static str {
+    match status {
+        UptimeStatus::Up => "Up",
+        UptimeStatus::Down => "Down",
+        UptimeStatus::Disabled => "Paused",
+        UptimeStatus::Loading => "Checking",
+        UptimeStatus::Unknown => "Unknown",
+        UptimeStatus::Stale => "Stale",
     }
 }
 
-struct Section {
-    name: String,
-    sites: Vec<crate::config::Site>,
-}
-
-fn sections(sites: &[crate::config::Site]) -> Vec<Section> {
-    let mut sections: Vec<Section> = Vec::new();
-    for site in sites {
-        if sections
-            .last()
-            .is_none_or(|section| section.name != site.section)
-        {
-            sections.push(Section {
-                name: site.section.clone(),
-                sites: Vec::new(),
-            });
-        }
-        if let Some(section) = sections.last_mut() {
-            section.sites.push(site.clone());
-        }
-    }
-    sections
-}
-
-/// Generates the index template with loaded configuration
-///
-/// This function handles the main page request by retrieving the current configuration
-/// from shared state, formatting the current time, and rendering the index template.
-/// It's designed to be used as an Axum handler for the main dashboard endpoint.
-///
-/// The function acquires a read lock on the shared configuration, clones the data
-/// to avoid holding the lock during template rendering, and then generates the
-/// appropriate HTML response based on the configuration and current time.
-///
-/// # Arguments
-///
-/// * `State(state)` - The uptime state containing the shared configuration
-///
-/// # Returns
-///
-/// An HTML response with the rendered index template, or an error response if
-/// the configuration could not be accessed or if template rendering failed.
-///
-/// # Errors
-///
-/// This function returns an HTTP 500 error response if:
-/// - The configuration read lock cannot be acquired
-/// - The template cannot be rendered
-///
-/// # Examples
-///
-/// Using this in an Axum router:
-///
-/// ```rust,no_run
-/// use axum::{Router, routing::get};
-/// use iron_shield::index::generate_index;
-/// use iron_shield::uptime::UptimeState;
-/// use std::sync::{Arc, RwLock};
-/// use std::collections::HashMap;
-///
-/// // Assuming you have an uptime_state set up
-/// let app = Router::new()
-///     .route("/", get(generate_index));
-/// ```
-pub async fn generate_index(State(state): State<Arc<UptimeState>>) -> impl IntoResponse {
-    tracing::debug!("Generating index template");
-
-    // Get the config from the shared state
-    match state.config.read() {
-        Ok(config_guard) => {
-            let mut config = config_guard.clone(); // Clone the config to avoid holding the lock
-            drop(config_guard); // Explicitly drop the lock as soon as possible
-            config.sites.sort_by(|a, b| {
-                a.section
-                    .cmp(&b.section)
-                    .then_with(|| b.pinned.cmp(&a.pinned))
-                    .then_with(|| a.order.cmp(&b.order))
-            });
-
-            // Get current UTC time from utility function
-
-            let config_for_client = ConfigUpdate {
-                site_name: config.site_name.clone(),
-                clock: config.clock.to_string(),
-                opentelemetry_endpoint: config.opentelemetry_endpoint.clone(),
-                sites: config
-                    .sites
-                    .iter()
-                    .map(|site| SiteUpdate {
-                        id: site.id.clone(),
-                        name: site.name.clone(),
-                        url: site.url.clone(),
-                        probe_url: site.probe_url.clone(),
-                        launcher_only: site.launcher_only,
-                        section: site.section.clone(),
-                        pinned: site.pinned,
-                        order: site.order,
-                        short_label: site.short_label.clone(),
-                        aliases: site.aliases.clone(),
-                        category: site.category.clone(),
-                        tags: site.tags.clone(),
-                        monitor_interval_secs: site.monitor_interval_secs,
-                        disabled: site.disabled,
-                    })
-                    .collect(),
-            };
-
-            let config_json = match serde_json::to_string(&config_for_client) {
-                Ok(json) => json.replace('<', "\\u003c"),
-                Err(e) => {
-                    error!("Failed to serialize config for settings modal: {e}");
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to serialize configuration",
-                    )
-                        .into_response();
-                }
-            };
-
-            let template = IndexTemplate {
-                sections: sections(&config.sites),
-                snapshot: crate::uptime::snapshot_current_histories(&state),
-                config,
-                config_json,
-                max_history_entries: crate::uptime::MAX_HISTORY_ENTRIES,
-            };
-            match template.render() {
-                Ok(html) => Html(html).into_response(),
-                Err(e) => {
-                    tracing::error!("Template rendering error: {e}");
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Template rendering error",
-                    )
-                        .into_response()
-                }
+#[component]
+async fn site_card(
+    cx: &Cx,
+    site: &Site,
+    info: Option<&UptimeHistory>,
+    query: &topcoat::runtime::Signal<String>,
+) -> Result<impl View> {
+    let status = info.map_or(UptimeStatus::Unknown, |v| v.status);
+    let slug = format!("{status:?}").to_lowercase();
+    let search = format!(
+        "{} {} {} {}",
+        site.name,
+        site.short_label.as_deref().unwrap_or_default(),
+        site.aliases.join(" "),
+        site.tags.join(" ")
+    );
+    let icon = url::form_urlencoded::Serializer::new("/api/icon?".to_string())
+        .append_pair("site", &site.name)
+        .finish();
+    let history = info.map_or(&[][..], |v| v.history.as_slice());
+    let average = history
+        .iter()
+        .filter_map(|v| v.response_time_ms)
+        .fold((0u128, 0u128), |(sum, n), v| (sum + u128::from(v), n + 1));
+    let percent = info
+        .filter(|_| {
+            history
+                .iter()
+                .any(|v| matches!(v.status, UptimeStatus::Up | UptimeStatus::Down))
+        })
+        .map_or_else(
+            || "--".to_string(),
+            |v| format!("{:.1}%", v.uptime_percentage),
+        );
+    Ok(view! {
+        <div class="site-card" role="listitem" data-site-id=(site.id.as_str()) data-status=(slug.as_str())
+             :hidden=$(!search.contains(query.get().trim()))>
+            <a class="site-name" href=(site.url.as_str())>
+                <span class="site-icon"><img class="site-favicon" src=(icon) alt=""></span>
+                <span class="site-name-label">(site.short_label.as_deref().unwrap_or(&site.name))</span>
+            </a>
+            <ul class="tags tags-inline">
+                for tag in &site.tags { <li class="tag">(tag.as_str())</li> }
+            </ul>
+            if !site.launcher_only {
+                <div class="uptime-history" role="img" aria-label=(format!("Last {} checks for {}", history.len(),site.name))>
+                    if history.is_empty() { <span class="uptime-history-placeholder">"No history yet"</span> }
+                    for entry in history {
+                        <span class="history-bar-wrapper">
+                            <span class=(format!("history-bar {:?}",entry.status).to_lowercase())
+                                title=(sample_title(entry))></span>
+                        </span>
+                    }
+                </div>
+                <div class=(format!("uptime {slug}")) role="status">
+                    <span class="status-text">(label(status))</span>
+                    <div class="uptime-details">
+                        <span class="uptime-percentage">"Uptime " (percent)</span>
+                        <span class="avg-response-time">"Avg " (average.0.checked_div(average.1).map_or_else(||"--".to_owned(),|v|v.to_string())) " ms"</span>
+                    </div>
+                </div>
             }
-        }
-        Err(e) => {
-            tracing::error!("Configuration read lock error: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Configuration read lock error",
-            )
-                .into_response()
-        }
-    }
+        </div>
+    })
 }
 
+fn sample_title(entry: &crate::uptime::HistoryEntry) -> String {
+    use crate::uptime::ProbeFailure;
+    let reason = match entry.failure {
+        Some(ProbeFailure::Timeout) => "Timed out",
+        Some(ProbeFailure::Connection) => "Connection failed",
+        Some(ProbeFailure::HttpStatus) => "HTTP error",
+        Some(ProbeFailure::Other) => "Request failed",
+        None => label(entry.status),
+    };
+    let latency = entry
+        .response_time_ms
+        .map_or_else(String::new, |v| format!(" · {v} ms"));
+    let time = chrono::DateTime::from_timestamp(entry.timestamp.try_into().unwrap_or_default(), 0)
+        .map_or_else(String::new, |time| time.to_rfc2822());
+    format!("{reason}{latency} · {time}")
+}
+
+#[page("/settings")]
+async fn settings_page(cx: &Cx) -> Result<impl View> {
+    let state = context::<Arc<UptimeState>>(cx);
+    let config = state
+        .config
+        .read()
+        .map_err(|_| std::io::Error::other("config lock"))?
+        .clone();
+    let mut payload = serde_json::to_value(&config)?;
+    payload["clock"] = config.clock.to_string().into();
+    let settings = serde_json::to_string_pretty(&payload)?;
+    Ok(view! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <meta charset="utf-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1">
+                <title>"Settings"</title>
+                <link rel="stylesheet" href="/static/main.css">
+            </head>
+            <body>
+                <main>
+                    <form method="post" action="/settings" class="config-editor">
+                        <label for="settings">"Dashboard settings (JSON5)"</label>
+                        <textarea id="settings" name="settings" rows="26" spellcheck="false">(settings)</textarea>
+                        <div class="controls"><a href="/">"Cancel"</a><button type="submit">"Save settings"</button></div>
+                    </form>
+                </main>
+            </body>
+        </html>
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct Editor {
+    settings: String,
+}
+
+#[topcoat::router::route(POST "/settings")]
+async fn update_settings(
+    cx: &Cx,
+    form: topcoat::router::content::Form<Editor>,
+) -> Result<(topcoat::router::StatusCode, String)> {
+    use axum::response::IntoResponse;
+    use topcoat::router::{StatusCode, error::see_other};
+    let payload: crate::settings::ConfigUpdate = match json5::from_str(&form.0.settings) {
+        Ok(value) => value,
+        Err(err) => return Ok((StatusCode::BAD_REQUEST, err.to_string())),
+    };
+    if let Err(err) = payload.validate() {
+        return Ok((StatusCode::BAD_REQUEST, err.to_string()));
+    }
+    let state = context::<Arc<UptimeState>>(cx);
+    let response =
+        crate::settings::save_config(axum::extract::State(Arc::clone(state)), axum::Json(payload))
+            .await
+            .into_response();
+    if response.status().is_success() {
+        return Err(see_other("/").into());
+    }
+    Ok((
+        response.status(),
+        "Could not save the configuration".to_string(),
+    ))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,37 +323,48 @@ mod tests {
         })
     }
 
-    #[test]
-    /// Test that the index template correctly renders site name and clock settings
-    ///
-    /// This test verifies that the template properly includes the site name in the title,
-    /// respects the clock format setting, and includes the site URL in the output.
-    /// It ensures that basic template functionality works as expected.
-    fn index_template_renders_site_name_and_clock() {
-        let config = build_config("Test Dashboard", Clock::Hour12);
-        let template = IndexTemplate {
-            sections: sections(&config.sites),
-            snapshot: Vec::new(),
-            config,
-            config_json: "{}".to_string(),
-            max_history_entries: crate::uptime::MAX_HISTORY_ENTRIES,
-        };
+    async fn render(config: Config) -> String {
+        let response = dashboard(build_state(config))
+            .handle(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(topcoat::router::Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap()
+    }
 
-        let rendered = template
-            .render()
-            .expect("Template rendering should succeed in test");
+    #[tokio::test]
+    async fn renders_site_name_icons_and_runtime() {
+        let rendered = render(build_config("Test Dashboard", Clock::Hour12)).await;
+        assert!(rendered.contains("<title>Test Dashboard</title>"));
+        assert!(rendered.contains("https://docs.example.com"));
+        assert!(rendered.contains("site-icon"));
+        assert!(rendered.contains("site-favicon"));
+        assert!(rendered.contains("/static/topcoat.js"));
+        assert!(rendered.contains("::topcoat::connect"));
+    }
 
-        assert!(
-            rendered.contains("<title>Test Dashboard</title>"),
-            "rendered template should include site title"
-        );
-        assert!(!rendered.contains("id=\"clock-container\""));
-        assert!(
-            rendered.contains("https://docs.example.com"),
-            "rendered template should include site URL"
-        );
-        assert!(rendered.contains("class=\"site-icon\""));
-        assert!(rendered.contains("class=\"site-favicon\""));
+    #[tokio::test]
+    async fn escapes_site_names() {
+        let mut config = build_config("Dashboard", Clock::None);
+        config.sites[0].name = r#"Docs " <sample>"#.into();
+        let html = render(config).await;
+        assert!(html.contains(r#"<span class="site-name-label">Docs " &lt;sample&gt;</span>"#));
+        // Attribute values escape the delimiter, while text nodes escape angle brackets.
+        assert!(html.contains("Last 0 checks for Docs &quot; <sample>"));
+        assert!(!html.contains(r#"Last 0 checks for Docs " <sample>"#));
     }
 
     #[tokio::test]
@@ -341,47 +373,33 @@ mod tests {
         config.sites[0].launcher_only = true;
         config.sites[0].section = "Work".into();
         config.sites[0].aliases = vec!["manual".into()];
-        let response = generate_index(State(build_state(config)))
-            .await
-            .into_response();
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let html = String::from_utf8(body.to_vec()).unwrap();
+        let html = render(config).await;
         assert!(html.contains("https://docs.example.com"));
         assert!(html.contains("manual"));
         assert!(html.contains("<h2>Work</h2>"));
-        assert!(!html.contains("class=\"uptime\""));
+        assert!(!html.contains("uptime-history"));
     }
 
     #[tokio::test]
-    /// Test that the `generate_index` function returns a proper HTML response
-    ///
-    /// This async test verifies that the `generate_index` function properly handles
-    /// requests and returns valid HTML responses with the correct site information.
-    /// It checks both the status code and content of the response.
-    async fn generate_index_returns_html_response() {
-        let config = build_config("Async Dashboard", Clock::Hour24);
-        let state = build_state(config);
-
-        let response = generate_index(State(state)).await.into_response();
-        assert_eq!(response.status(), StatusCode::OK);
-
-        let (parts, body) = response.into_parts();
-        let body_bytes = body
-            .collect()
-            .await
-            .expect("Failed to collect response body")
-            .to_bytes();
-        let body_string =
-            String::from_utf8(body_bytes.to_vec()).expect("Body should contain valid UTF-8");
-
-        assert!(
-            body_string.contains("Async Dashboard"),
-            "response should include site title"
-        );
-        assert!(
-            body_string.contains("Docs"),
-            "response should include site entry"
-        );
-        assert_eq!(parts.status, StatusCode::OK);
+    async fn settings_form_saves_and_redirects_to_dashboard() {
+        use topcoat::router::Body;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut state = build_state(build_config("Original", Clock::Hour24));
+        Arc::get_mut(&mut state).unwrap().config_file_path = file.path().into();
+        let app = dashboard(Arc::clone(&state));
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair(
+                "settings",
+                r#"{site_name: "Changed", clock: "24hour", sites: []}"#,
+            )
+            .finish();
+        let request = axum::http::Request::post("/settings")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.handle(request).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()["location"], "/");
+        assert_eq!(state.config.read().unwrap().site_name, "Changed");
     }
 }

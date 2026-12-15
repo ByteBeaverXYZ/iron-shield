@@ -1,4 +1,4 @@
-/* Sites + uptime widgets (uptime.ts) */
+/* Sites and uptime history */
 #sites {
     display: flex;
     flex-wrap: wrap;
@@ -478,4 +478,32 @@
     .site-card .site-name { font-size: 1rem; }
     .tags-inline { justify-content: flex-end; max-width: 6rem; }
     #sites { max-width: none; }
+}
+
+.controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1rem;
+}
+.controls a { color: var(--color-text-primary); }
+.controls input, .controls button, .config-editor textarea {
+    border: 1px solid var(--theme-card-border);
+    background: var(--theme-card-bg);
+    border-radius: .6rem;
+    padding: .75rem;
+    color: var(--color-text-primary);
+}
+.controls input { width: min(28rem, 70%); }
+.config-editor { margin: 2rem auto; width: min(50rem, 95%); }
+.config-editor textarea { display: block; width: 100%; margin-top: 1rem; }
+#sites h2 { grid-column: 1 / -1; }
+.site-card[data-status="down"] .uptime { opacity: 1; }
+.site-card[data-status="down"] .status-text {
+    position: static;
+    width: auto;
+    height: auto;
+    clip: auto;
+    align-self: center;
 }

@@ -28,13 +28,6 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Install Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '26.13.1'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@v2
 
@@ -60,7 +53,7 @@ jobs:
             sleep 1
           done
           curl --fail --silent http://127.0.0.1:3000/ | grep 'Container smoke test'
-          for asset in main.js main.css favicon.svg; do
+          for asset in topcoat.js main.css favicon.svg; do
             curl --fail --silent "http://127.0.0.1:3000/static/$asset" > /dev/null
           done
 

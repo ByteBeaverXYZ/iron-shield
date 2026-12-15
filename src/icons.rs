@@ -3,7 +3,7 @@
 use crate::config::Config;
 use axum::{
     extract::{Query, State},
-    http::{header, StatusCode},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use std::{
@@ -215,11 +215,10 @@ mod tests {
     #[tokio::test]
     async fn configured_private_service_gets_a_fallback_icon() {
         let mut config = Config::default();
-        config.sites =
-            vec![
-                serde_json::from_str(r#"{"name":"Private","url":"http://127.0.0.1","tags":[]}"#)
-                    .unwrap(),
-            ];
+        config.sites = vec![
+            serde_json::from_str(r#"{"name":"Private","url":"http://127.0.0.1","tags":[]}"#)
+                .unwrap(),
+        ];
         let state = Arc::new(IconState::new(Arc::new(RwLock::new(config))));
         let response = icon(
             State(state),

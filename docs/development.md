@@ -1,6 +1,6 @@
 # Development and container builds
 
-Install Node.js and the Rust toolchain specified in `rust-toolchain.toml`, then run `just run`. The `just frontend` recipe installs the locked npm dependencies and builds the assets in `frontend/dist`; `just build` and `just ci` run it automatically. When invoking Cargo directly, run `just frontend` first to serve the latest assets.
+Install the Rust toolchain specified in `rust-toolchain.toml` and run `just run`. The Topcoat browser runtime is embedded from the locked crate by `build.rs`. Cargo also embeds the CSS and favicon from `frontend/src`. The dashboard needs WebSocket upgrades on the same host. The [benchmark guide](../benchmarks/README.md) lists the optional browser test dependencies.
 
 Build the image with `docker build -t iron-shield .`. Supply a JSON5 configuration file at runtime, for example:
 
@@ -12,7 +12,7 @@ The configuration mount must be writable if the dashboard settings editor is use
 
 ## Continuous delivery
 
-GitHub Actions runs the fast Rust/frontend checks and a container smoke test for every pull request and push. Successful pushes publish a multi-tagged image to the GitHub Container Registry:
+GitHub Actions runs the fast Rust checks and a container smoke test for every pull request and push. Successful pushes publish a multi-tagged image to the GitHub Container Registry:
 
 - `ghcr.io/gavdaly/iron-shield:edge` for `main`
 - `ghcr.io/gavdaly/iron-shield:X.Y.Z`, `X.Y`, and `X` for a matching `vX.Y.Z` Git tag

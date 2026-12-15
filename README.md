@@ -6,23 +6,27 @@ or household a fast start page for internal and external services, with the
 most recent availability visible at a glance. It is not intended as an
 enterprise monitoring or incident-response platform.
 
-The application is written in Rust with Axum, renders its initial page on the
-server, and bundles a small TypeScript frontend with esbuild. Configuration is
-kept in a JSON5 file and changes are watched while the application is running.
+This branch benchmarks a Topcoat dashboard on the existing Axum server.
+Cargo embeds the CSS, favicon and Topcoat browser runtime in the binary.
+There is no handwritten JavaScript or TypeScript. Live updates require
+JavaScript enabled in the browser and WebSocket upgrades through the proxy.
+See [the runtime comparison](benchmarks/README.md) for measurements and limits.
+
+Iron Shield watches the JSON5 configuration file for changes while it runs.
 
 ## What it does today
 
-- Displays configured service links, grouped by category and filterable by tag.
+- Displays configured service links, grouped by section and searchable by name, alias or tag.
 - Probes enabled services and retains a short in-memory uptime history.
-- Streams availability updates to the browser using Server-Sent Events.
-- Lets an operator update the JSON5 configuration from the dashboard.
+- Pushes availability to the dashboard over WebSockets and keeps `/uptime` available for SSE clients.
+- Lets an operator update the JSON5 configuration from a text editor at `/settings`.
 - Provides an icon endpoint and best-effort OpenTelemetry uptime metrics and
   usage-event export.
 - Runs as a local process or a container on port `3000` by default.
 
 ## Quick start
 
-Install the Rust toolchain named in `rust-toolchain.toml`, Node.js, and
+Install the Rust toolchain named in `rust-toolchain.toml` and
 [`just`](https://github.com/casey/just). Then create a local configuration and
 start the dashboard:
 
@@ -82,7 +86,7 @@ signals skipped or combined into a newer snapshot; it resets at restart and is
 exported after the collector recovers. It does not count failed HTTP requests.
 Requests have a five-second timeout. Metrics are best effort and no retry or
 authentication headers are configured; use a local collector or proxy if needed.
-Site-open events use the separate OTLP logs exporter configured through
+The click API remains available, although this dashboard does not submit click events. It uses the separate OTLP logs exporter configured through
 `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` (full URL) or `OTEL_EXPORTER_OTLP_ENDPOINT`
 (base URL), with optional `OTEL_EXPORTER_OTLP_LOGS_HEADERS`.
 
@@ -90,9 +94,9 @@ Site-open events use the separate OTLP logs exporter configured through
 
 | Command | Purpose |
 | --- | --- |
-| `just run` | Build frontend assets and serve the app locally. |
-| `just build` | Build frontend assets and compile the application. |
-| `just test` | Build frontend assets and run Rust tests. |
+| `just run` | Compile and serve the app locally. |
+| `just build` | Compile the application. |
+| `just test` | Run Rust tests. |
 | `just check` | Format, lint, and test everything, including browser-test dependencies. |
 | `just ci` | Fast, hermetic CI gate: formatting check, fast linting, and fast tests. |
 | `just test-browser` | Run the optional Playwright browser test lane. |

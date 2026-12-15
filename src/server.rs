@@ -10,27 +10,24 @@
 //! - Uptime monitoring stream
 //! - Static file serving
 
-use crate::config::{ConfigWatcher, CONFIG_FILE};
+use crate::config::{CONFIG_FILE, ConfigWatcher};
 use crate::error::Result;
-use crate::icons::{icon, IconState};
-use crate::index::generate_index;
+use crate::icons::{IconState, icon};
+use crate::index::dashboard;
 use crate::settings::save_config;
 use crate::telemetry::track_site_click;
-use crate::uptime::{start_monitoring, uptime_stream, UptimeState};
+use crate::uptime::{UptimeState, start_monitoring, uptime_stream};
 use axum::{
-    routing::{get, post},
     Router,
+    routing::{get, post},
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use tokio::{signal, sync::broadcast};
 use tokio_util::sync::CancellationToken;
-use tower_http::services::ServeDir;
+use topcoat::router::tower::TowerService;
 use tracing::info;
-
-/// Default location for the bundled frontend assets.
-const FRONTEND_DIST_DEFAULT: &str = "frontend/dist";
 
 /// Run the web server on the specified port with graceful shutdown capabilities.
 ///
@@ -109,12 +106,6 @@ pub async fn run(
         shutdown_token: cancel_token.clone(),
     });
 
-    let static_dir = resolve_static_dir();
-    info!(
-        "Serving static assets from: {}",
-        static_dir.to_string_lossy()
-    );
-
     let icon_routes = Router::new()
         .route("/api/icon", get(icon))
         .with_state(Arc::new(IconState::new(Arc::clone(&uptime_state.config))));
@@ -123,12 +114,41 @@ pub async fn run(
         .await
         .unwrap_or_default();
     let app = Router::new()
-        .route("/", get(generate_index))
+        .route(
+            "/static/topcoat.js",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/javascript")],
+                    include_str!(env!("TOPCOAT_SCRIPT")),
+                )
+            }),
+        )
+        .route(
+            "/static/favicon.svg",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
+                    include_str!("../frontend/src/favicon.svg"),
+                )
+            }),
+        )
+        .route(
+            "/static/main.css",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/css")],
+                    concat!(
+                        include_str!("../frontend/src/styles/base.css"),
+                        include_str!("../frontend/src/styles/sites.css")
+                    ),
+                )
+            }),
+        )
         .route("/api/config", post(save_config))
         .route("/api/telemetry/click", post(track_site_click))
         .layer(axum::Extension(usage.clone()))
         .route("/uptime", get(uptime_stream))
-        .nest_service("/static", ServeDir::new(static_dir))
+        .fallback_service(TowerService::new(dashboard(Arc::clone(&uptime_state))))
         .with_state(uptime_state.clone())
         .merge(icon_routes);
 
@@ -170,11 +190,6 @@ pub async fn run(
 
     tracing::info!("Server shutdown complete");
     Ok(())
-}
-
-fn resolve_static_dir() -> PathBuf {
-    std::env::var("FRONTEND_DIST_DIR")
-        .map_or_else(|_| PathBuf::from(FRONTEND_DIST_DEFAULT), PathBuf::from)
 }
 
 /// A helper function that awaits a shutdown signal to trigger graceful shutdown.

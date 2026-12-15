@@ -7,9 +7,9 @@ See the implementation roadmap for phase details and acceptance criteria.
 
 ## Complete
 
-- [x] Delivery foundation: fast CI, pinned Rust toolchain, frontend build, and
+- [x] Delivery foundation: fast CI, pinned Rust toolchain, embedded assets, and
   container smoke coverage.
-- [x] Current JSON5 launcher, in-memory uptime history, SSE updates, settings
+- [x] Current JSON5 launcher, in-memory uptime history, WebSocket updates and SSE API, settings
   editing, and basic usage telemetry.
 
 - [x] Add stable, validated service IDs across configuration, monitoring,
@@ -27,7 +27,7 @@ See the implementation roadmap for phase details and acceptance criteria.
 - [x] Cover unknown/stale states and history age/count retention.
 - [x] Test scheduling with about a dozen services, including the concurrency
   cap and eventual completion of queued checks. Jitter is not planned at this
-  scale; see [the scheduling decision](docs/adr/0004-simple-probe-scheduling.md).
+  scale; see [the scheduling decision](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.04%20ADR%200004%20-%20Schedule%20service%20checks.md).
 - [x] Replace the legacy uptime JSON export with bounded, non-blocking
   OTLP/HTTP metrics and verify its protobuf collector contract. Site-open events
   use the separate OTLP logs exporter. A cumulative counter tracks update

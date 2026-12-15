@@ -10,7 +10,8 @@ This branch benchmarks a Topcoat dashboard on the existing Axum server.
 Cargo embeds the CSS, favicon and Topcoat browser runtime in the binary.
 There is no handwritten JavaScript or TypeScript. Live updates require
 JavaScript enabled in the browser and WebSocket upgrades through the proxy.
-See [the runtime comparison](benchmarks/README.md) for measurements and limits.
+See [why we chose Topcoat](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.05%20ADR%200005%20-%20Build%20a%20live%20dashboard%20with%20Topcoat.md) and the
+[benchmark results](docs/20-29%20Maintain%20Iron%20Shield/22%20Performance/22.01%20Compare%20dashboard%20costs.md) for measurements and limits.
 
 Iron Shield watches the JSON5 configuration file for changes while it runs.
 
@@ -112,10 +113,12 @@ docker run --rm -p 3000:3000 \
 
 ## Project docs
 
-- [Development and container builds](docs/development.md)
-- [Implementation roadmap](docs/implementation-roadmap.md)
-- [Operator setup checklist](docs/human-setup-checklist.md)
-- [Architecture decisions](docs/adr/)
+- [00.00 JDex — find a guide by task](docs/00%20System%20Management/00%20JDex/00.00%20JDex.md)
+- [11.01 Build and run the dashboard](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.01%20Build%20and%20run%20the%20dashboard.md)
+- [11.02 Prepare a deployment](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.02%20Prepare%20a%20deployment.md)
+- [21.05 Understand the Topcoat decision](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.05%20ADR%200005%20-%20Build%20a%20live%20dashboard%20with%20Topcoat.md)
+- [22.01 Compare dashboard costs](docs/20-29%20Maintain%20Iron%20Shield/22%20Performance/22.01%20Compare%20dashboard%20costs.md)
+- [23.01 Plan the next release](docs/20-29%20Maintain%20Iron%20Shield/23%20Planning/23.01%20Plan%20the%20next%20release.md)
 - [Current terminology](CONTEXT.md)
 - [Near-term work](TODO.md)
 

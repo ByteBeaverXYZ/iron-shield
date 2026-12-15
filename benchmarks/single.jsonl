@@ -1,2 +1,0 @@
-{"binary": "target/iron-baseline", "mode": "browser", "wall_s": 40.108, "cpu_ms": 59.8, "rss_mib": 13.67, "probes": 96, "tabs": 1, "websockets": 0, "core_pct": 0.149, "steady_ms": 44.77, "steady_core_pct": 0.124}
-{"binary": "target/release/iron_shield", "mode": "browser", "wall_s": 40.144, "cpu_ms": 79.47, "rss_mib": 15.06, "probes": 96, "tabs": 1, "websockets": 1, "core_pct": 0.198, "steady_ms": 57.88, "steady_core_pct": 0.16}

@@ -1,7 +1,7 @@
 [package]
 edition = "2024"
 name = "iron_shield"
-version = "0.0.1"
+version = "0.0.2"
 default-run = "iron_shield"
 
 [features]

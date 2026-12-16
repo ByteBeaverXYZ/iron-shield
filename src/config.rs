@@ -48,7 +48,7 @@ pub fn default_monitor_interval_secs() -> u64 {
 ///     opentelemetry_endpoint: None,
 ///     sites: vec![
 ///         Site {
-/// #     id: "example".into(), icon_path: None, icon_url: None, probe_url: None, launcher_only: false, section: String::new(), pinned: false, order: 0, short_label: None, aliases: vec![],
+/// #     access_groups: vec![], id: "example".into(), icon_path: None, icon_url: None, probe_url: None, launcher_only: false, section: String::new(), pinned: false, order: 0, short_label: None, aliases: vec![],
 ///             name: "Google".to_string(),
 ///             url: "https://google.com".to_string(),
 ///             category: "Search".to_string(),
@@ -99,7 +99,7 @@ pub struct Config {
 /// use iron_shield::config::Site;
 ///
 /// let site = Site {
-/// #     id: "example".into(), icon_path: None, icon_url: None, probe_url: None, launcher_only: false, section: String::new(), pinned: false, order: 0, short_label: None, aliases: vec![],
+/// #     access_groups: vec![], id: "example".into(), icon_path: None, icon_url: None, probe_url: None, launcher_only: false, section: String::new(), pinned: false, order: 0, short_label: None, aliases: vec![],
 ///     name: "Google".to_string(),
 ///     url: "https://google.com".to_string(),
 ///     category: "Search Engines".to_string(),
@@ -114,6 +114,9 @@ pub struct Config {
 /// ```
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Site {
+    /// Nebula access groups allowed to see this service.
+    #[serde(default)]
+    pub access_groups: Vec<String>,
     /// Persistent identifier independent of the display name and URL.
     #[serde(default)]
     pub id: String,
@@ -728,6 +731,7 @@ mod tests {
     #[test]
     fn site_creation_with_all_fields() {
         let site = Site {
+            access_groups: vec![],
             icon_path: None,
             icon_url: None,
             launcher_only: false,
@@ -759,6 +763,7 @@ mod tests {
     #[test]
     fn site_creation_with_default_category() {
         let site = Site {
+            access_groups: vec![],
             icon_path: None,
             icon_url: None,
             launcher_only: false,
@@ -797,6 +802,7 @@ mod tests {
     fn site_default_uptime_percentage() {
         // Create a blank site and check that uptime_percentage defaults to 0.0
         let site = Site {
+            access_groups: vec![],
             icon_path: None,
             icon_url: None,
             launcher_only: false,

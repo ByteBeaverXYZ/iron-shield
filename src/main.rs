@@ -34,6 +34,7 @@ mod config;
 mod error;
 mod icons;
 mod index;
+mod nebula;
 mod server;
 mod settings;
 mod telemetry;

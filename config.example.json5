@@ -5,6 +5,7 @@
     "sites": [
         {
             "id": "google",
+            "access_groups": ["public"],
             "name": "Google",
             "url": "https://www.google.com",
             "icon_path": null,
@@ -25,6 +26,7 @@
         },
         {
             "id": "example",
+            "access_groups": ["family", "admin"],
             "name": "Example",
             "url": "https://example.com",
             "category": "Examples",

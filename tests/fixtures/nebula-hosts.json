@@ -1,0 +1,10 @@
+{
+  "data": [
+    {"id":"family", "name":"Family device", "networkID":"network-test", "ipAddresses":["100.64.0.1"], "tags":["iron:family"], "isBlocked":false},
+    {"id":"admin", "name":"Admin device", "networkID":"network-test", "ipAddresses":["100.64.0.2"], "tags":["iron:admin"], "isBlocked":false},
+    {"id":"all", "name":"All access", "networkID":"network-test", "ipAddresses":["100.64.0.3"], "tags":["iron:all"], "isBlocked":false},
+    {"id":"none", "name":"No tags", "networkID":"network-test", "ipAddresses":["100.64.0.4"], "tags":[], "isBlocked":false},
+    {"id":"blocked", "name":"Blocked", "networkID":"network-test", "ipAddresses":["100.64.0.5"], "tags":["iron:all"], "isBlocked":true}
+  ],
+  "metadata": {"hasNextPage":false, "hasPrevPage":false}
+}

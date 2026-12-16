@@ -159,3 +159,22 @@ expose the configuration API publicly. Planned network visibility features are
 defence in depth; access to the underlying services must remain enforced by
 Nebula and each service itself.
 
+
+### Managed Nebula inventory (experimental)
+
+To enable the read-only inventory worker, set `IRON_NEBULA_NETWORK_ID` to the
+Managed Nebula network ID, `IRON_NEBULA_API_TOKEN` to a token with only the
+`hosts:list` scope, and `IRON_NEBULA_BIND_IP` to this server's actual Nebula
+interface address. The server binds only that address when enabled; make sure
+routing and firewall rules preserve the original overlay peer address. A
+reverse proxy or source NAT cannot currently provide trusted caller identity.
+The token belongs in your deployment's secret store, not the config file.
+
+The worker refreshes every five minutes. `IRON_NEBULA_FRESHNESS_SECS` controls
+how long a successful snapshot remains usable (default 900 seconds). Inventory
+starts unavailable; incomplete refreshes retain the last successful snapshot,
+which eventually becomes stale. Blocked hosts and unknown addresses do not
+resolve. Defined Networking inventory data is exposed internally for the future
+visibility policy; this feature does **not** yet restrict dashboard routes,
+streams, icons, or the settings API. Forwarding headers are not used to derive
+identity.

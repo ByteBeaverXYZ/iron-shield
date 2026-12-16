@@ -316,6 +316,7 @@ mod tests {
             clock,
             opentelemetry_endpoint: None,
             sites: vec![Site {
+                access_groups: vec![],
                 icon_path: None,
                 icon_url: None,
                 launcher_only: false,

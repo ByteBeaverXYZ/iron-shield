@@ -48,7 +48,7 @@ pub fn default_monitor_interval_secs() -> u64 {
 ///     opentelemetry_endpoint: None,
 ///     sites: vec![
 ///         Site {
-/// #     id: "example".into(), probe_url: None, launcher_only: false, section: String::new(), pinned: false, order: 0, short_label: None, aliases: vec![],
+/// #     id: "example".into(), icon_path: None, icon_url: None, probe_url: None, launcher_only: false, section: String::new(), pinned: false, order: 0, short_label: None, aliases: vec![],
 ///             name: "Google".to_string(),
 ///             url: "https://google.com".to_string(),
 ///             category: "Search".to_string(),
@@ -99,7 +99,7 @@ pub struct Config {
 /// use iron_shield::config::Site;
 ///
 /// let site = Site {
-/// #     id: "example".into(), probe_url: None, launcher_only: false, section: String::new(), pinned: false, order: 0, short_label: None, aliases: vec![],
+/// #     id: "example".into(), icon_path: None, icon_url: None, probe_url: None, launcher_only: false, section: String::new(), pinned: false, order: 0, short_label: None, aliases: vec![],
 ///     name: "Google".to_string(),
 ///     url: "https://google.com".to_string(),
 ///     category: "Search Engines".to_string(),
@@ -121,6 +121,12 @@ pub struct Site {
     pub name: String,
     /// URL of the site
     pub url: String,
+    /// Local image file to use instead of discovery.
+    #[serde(default)]
+    pub icon_path: Option<String>,
+    /// Optional HTTP(S) icon URL, restricted to the service origin.
+    #[serde(default)]
+    pub icon_url: Option<String>,
     /// Optional HTTP(S) URL to probe instead of the launch URL.
     #[serde(default)]
     pub probe_url: Option<String>,
@@ -722,6 +728,8 @@ mod tests {
     #[test]
     fn site_creation_with_all_fields() {
         let site = Site {
+            icon_path: None,
+            icon_url: None,
             launcher_only: false,
             section: String::new(),
             pinned: false,
@@ -751,6 +759,8 @@ mod tests {
     #[test]
     fn site_creation_with_default_category() {
         let site = Site {
+            icon_path: None,
+            icon_url: None,
             launcher_only: false,
             section: String::new(),
             pinned: false,
@@ -787,6 +797,8 @@ mod tests {
     fn site_default_uptime_percentage() {
         // Create a blank site and check that uptime_percentage defaults to 0.0
         let site = Site {
+            icon_path: None,
+            icon_url: None,
             launcher_only: false,
             section: String::new(),
             pinned: false,

@@ -7,6 +7,8 @@
             "id": "google",
             "name": "Google",
             "url": "https://www.google.com",
+            "icon_path": null,
+            "icon_url": null,
             "category": "Search",
             "tags": ["search", "web"],
             "monitor_interval_secs": 900,

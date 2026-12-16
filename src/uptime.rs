@@ -864,6 +864,8 @@ mod tests {
             response_time_ms: Some(1),
         };
         let site = crate::config::Site {
+            icon_path: None,
+            icon_url: None,
             launcher_only: false,
             section: String::new(),
             pinned: false,
@@ -979,6 +981,8 @@ mod tests {
         let state = Arc::new(UptimeState {
             config: Arc::new(RwLock::new(Config {
                 sites: vec![crate::config::Site {
+                    icon_path: None,
+                    icon_url: None,
                     launcher_only: false,
                     section: String::new(),
                     pinned: false,
@@ -1068,6 +1072,8 @@ mod tests {
             .unwrap()
             .sites
             .push(crate::config::Site {
+                icon_path: None,
+                icon_url: None,
                 launcher_only: false,
                 section: String::new(),
                 pinned: false,
@@ -1125,6 +1131,8 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let site =
             |id: &str, url: &str, probe_url: Option<String>, disabled: bool| crate::config::Site {
+                icon_path: None,
+                icon_url: None,
                 launcher_only: false,
                 section: String::new(),
                 pinned: false,
@@ -1274,6 +1282,8 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let sites = (0..12)
             .map(|i| crate::config::Site {
+                icon_path: None,
+                icon_url: None,
                 launcher_only: false,
                 section: String::new(),
                 pinned: false,

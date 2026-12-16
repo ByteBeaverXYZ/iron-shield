@@ -107,7 +107,7 @@ pub async fn run(
     });
 
     let icon_routes = Router::new()
-        .route("/api/icon", get(icon))
+        .route("/icons/{site_id}", get(icon))
         .with_state(Arc::new(IconState::new(Arc::clone(&uptime_state.config))));
 
     let usage = tokio::task::spawn_blocking(crate::telemetry::usage_telemetry_from_env)
@@ -120,6 +120,18 @@ pub async fn run(
                 (
                     [(axum::http::header::CONTENT_TYPE, "text/javascript")],
                     include_str!(env!("TOPCOAT_SCRIPT")),
+                )
+            }),
+        )
+        .route(
+            "/favicon.svg",
+            get(|| async {
+                (
+                    [
+                        (axum::http::header::CONTENT_TYPE, "image/svg+xml"),
+                        (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
+                    ],
+                    include_str!("../frontend/src/favicon.svg"),
                 )
             }),
         )

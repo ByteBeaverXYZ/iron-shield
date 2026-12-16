@@ -57,7 +57,7 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
-                <link rel="icon" href="/static/favicon.svg">
+                <link rel="icon" type="image/svg+xml" href="/favicon.svg">
                 <link rel="stylesheet" href="/static/main.css">
                 <script type="module" src="/static/topcoat.js" data-topcoat-usize-bits=(usize::BITS)></script>
                 <title>(config.site_name)</title>
@@ -120,6 +120,7 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
                                 </button>
                             }
                         </form>
+                        <span class="dashboard-version">"v" (env!("CARGO_PKG_VERSION")) " · " <a href="https://github.com/gavdaly/iron-shield">"GitHub"</a> " · " (env!("IRON_SHIELD_REVISION"))</span>
                     </footer>
                     <section id="filters" popover="auto" aria-label="Search and filter">
                         <form action="/" method="get" role="search">
@@ -178,9 +179,7 @@ async fn site_card(
         site.tags.join(" ")
     );
     let search = format!("{search} {}", search.to_lowercase());
-    let icon = url::form_urlencoded::Serializer::new("/api/icon?".to_string())
-        .append_pair("site", &site.name)
-        .finish();
+    let icon = format!("/icons/{}", site.id);
     let history = info.map_or(&[][..], |v| v.history.as_slice());
     let average = history
         .iter()
@@ -317,6 +316,8 @@ mod tests {
             clock,
             opentelemetry_endpoint: None,
             sites: vec![Site {
+                icon_path: None,
+                icon_url: None,
                 launcher_only: false,
                 section: String::new(),
                 pinned: false,

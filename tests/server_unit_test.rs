@@ -46,6 +46,8 @@ async fn test_server_starts_and_serves_index() {
         clock: iron_shield::config::Clock::None,
         opentelemetry_endpoint: None,
         sites: vec![Site {
+            icon_path: None,
+            icon_url: None,
             launcher_only: false,
             section: String::new(),
             pinned: false,
@@ -98,6 +100,35 @@ async fn test_server_starts_and_serves_index() {
         .expect("Failed to send request to server");
 
     assert_eq!(response.status(), StatusCode::OK);
+    let html = response.text().await.unwrap();
+    assert!(html.contains("/icons/example"));
+    assert!(html.contains("/favicon.svg"));
+    assert!(html.contains(env!("CARGO_PKG_VERSION")));
+    assert!(html.contains("https://github.com/gavdaly/iron-shield"));
+    assert!(html.contains(env!("IRON_SHIELD_REVISION")));
+
+    let favicon = client
+        .head(format!("{server_address}/favicon.svg"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(favicon.status(), StatusCode::OK);
+    assert_eq!(favicon.headers()["content-type"], "image/svg+xml");
+    assert!(favicon.headers().contains_key("cache-control"));
+    let unknown = client
+        .get(format!("{server_address}/icons/missing"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let icon = client
+        .get(format!("{server_address}/icons/example"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(icon.status(), StatusCode::OK);
+    assert_eq!(icon.headers()["content-type"], "image/svg+xml");
+    assert!(icon.text().await.unwrap().contains("#98c379"));
 
     for asset in ["topcoat.js", "main.css", "favicon.svg"] {
         let response = client

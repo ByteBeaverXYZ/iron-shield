@@ -33,6 +33,7 @@ opentelemetry_sdk = "0.33"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "metrics", "logs"] }
 prost = "0.14"
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["logs", "http-proto", "reqwest-blocking-client"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico"] }
 
 [dev-dependencies]
 reqwest = "0.13.5"

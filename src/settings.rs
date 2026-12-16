@@ -318,12 +318,27 @@ pub async fn save_config(
             .as_ref()
             .map(|endpoint| endpoint.trim().to_string());
 
+        let previous_sites = state
+            .config
+            .read()
+            .map_err(|_| crate::error::IronShieldError::from("config lock"))?
+            .sites
+            .clone();
+
         // Convert SiteUpdate to Site
         let sites: Vec<crate::config::Site> = payload
             .sites
             .into_iter()
             .map(|site_update| {
                 Ok(crate::config::Site {
+                    icon_path: previous_sites
+                        .iter()
+                        .find(|site| site.id == site_update.id)
+                        .and_then(|site| site.icon_path.clone()),
+                    icon_url: previous_sites
+                        .iter()
+                        .find(|site| site.id == site_update.id)
+                        .and_then(|site| site.icon_url.clone()),
                     id: if site_update.id.is_empty() {
                         crate::config::new_site_id()?
                     } else {

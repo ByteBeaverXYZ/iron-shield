@@ -55,6 +55,8 @@ Do not commit `config.json5`; it may contain internal service URLs.
   the name or URL.
 - `name` and `url` — the visible link.
 - `probe_url` — optional HTTP or HTTPS address to check; when omitted, the launch URL is checked.
+- `icon_path` — optional local PNG, JPEG, GIF, WebP or ICO file; overrides discovery.
+- `icon_url` — optional HTTP(S) icon URL on the same origin as `url`, tried before `/favicon.ico`. DNS names resolve only to public IPv4 destinations. Explicitly configured IP literals may use private addresses, except link-local and other non-unicast addresses; redirects are rejected.
 - `launcher_only` — set to `true` for a link without monitoring or a status badge.
 - `section`, `pinned`, `order`, `short_label`, and `aliases` — optional launcher grouping, ordering, display, and search settings. Pinned entries appear first within each section; lower `order` values appear first.
 - `category` and `tags` — optional grouping and filtering metadata.
@@ -69,6 +71,14 @@ The dashboard watches its configuration file for changes. To save changes throug
 
 Configuration can also be supplied as TOML by passing a `.toml` file as the
 second command-line argument. The configuration API saves in the original format.
+
+Icon lookups run in the background and return the bundled shield until complete. Set
+`IRON_SHIELD_ICON_CACHE_DIR` to a writable directory to persist successful lookups and
+misses for 24 hours. Both the in-memory and persistent caches hold at most 128 entries; use a dedicated cache directory.
+
+The footer shows the package version and build revision. For Docker builds, pass
+`--build-arg IRON_SHIELD_GIT_SHA=$(git rev-parse --short=12 HEAD)` to include the
+revision; builds without Git metadata or this argument show `unknown`.
 
 ## OpenTelemetry
 

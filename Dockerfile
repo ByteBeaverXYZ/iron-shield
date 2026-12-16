@@ -1,6 +1,8 @@
 FROM rust:1.100.0-bookworm AS builder
 WORKDIR /app
 COPY . .
+ARG IRON_SHIELD_GIT_SHA
+ENV IRON_SHIELD_GIT_SHA=${IRON_SHIELD_GIT_SHA}
 RUN cargo build --release --locked
 
 FROM debian:bookworm-slim

@@ -155,6 +155,7 @@ struct SiteCheckResult {
     failure: Option<ProbeFailure>,
     status: UptimeStatus,
     response_time_ms: Option<u64>,
+    http_status: Option<u16>,
 }
 
 /// Shared state for the uptime monitoring service with historical data
@@ -524,7 +525,9 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
                         status,
                         response_time_ms,
                         failure,
+                        http_status,
                     } = check_site_status(&client, &url).await;
+                    info!(site = %site_name, ?status, ?http_status, ?failure, ?response_time_ms, "Uptime probe completed");
                     {
                         let Ok(config_guard) = config.read() else { return; };
                         if !config_guard.sites.iter().any(|site| {
@@ -788,7 +791,7 @@ fn trim_history(history: &mut VecDeque<HistoryEntry>, now: u64) {
 
 /// Helper function to check the status of a website
 ///
-/// This function performs an HTTP HEAD request to the specified URL and determines
+/// This function performs an HTTP GET request to the specified URL and determines
 /// the uptime status based on the response. It handles timeouts and connection errors,
 /// returning `UptimeStatus::Down` for any failure condition.
 ///
@@ -808,8 +811,8 @@ fn trim_history(history: &mut VecDeque<HistoryEntry>, now: u64) {
 async fn check_site_status(client: &reqwest::Client, url: &str) -> SiteCheckResult {
     debug!("Checking site status: {url}");
     let start = Instant::now();
-    let (status, failure) = match client
-        .head(url)
+    let (status, failure, http_status) = match client
+        .get(url)
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
@@ -818,10 +821,14 @@ async fn check_site_status(client: &reqwest::Client, url: &str) -> SiteCheckResu
             let status = response.status();
             if status.is_success() {
                 debug!("Site {url} is UP: status {status}");
-                (UptimeStatus::Up, None)
+                (UptimeStatus::Up, None, Some(status.as_u16()))
             } else {
                 debug!("Site {url} is DOWN: status {status}");
-                (UptimeStatus::Down, Some(ProbeFailure::HttpStatus))
+                (
+                    UptimeStatus::Down,
+                    Some(ProbeFailure::HttpStatus),
+                    Some(status.as_u16()),
+                )
             }
         }
         Err(e) => {
@@ -833,7 +840,7 @@ async fn check_site_status(client: &reqwest::Client, url: &str) -> SiteCheckResu
             } else {
                 ProbeFailure::Other
             };
-            (UptimeStatus::Down, Some(failure))
+            (UptimeStatus::Down, Some(failure), None)
         }
     };
 
@@ -844,6 +851,7 @@ async fn check_site_status(client: &reqwest::Client, url: &str) -> SiteCheckResu
         failure,
         status,
         response_time_ms,
+        http_status,
     }
 }
 
@@ -946,7 +954,7 @@ mod tests {
     #[tokio::test]
     async fn monitoring_continues_without_clients_and_clients_do_not_start_probes() {
         use axum::response::IntoResponse;
-        use axum::{Router, routing::head};
+        use axum::{Router, routing::get};
         use http_body_util::BodyExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -957,7 +965,7 @@ mod tests {
         let app = Router::new()
             .route(
                 "/",
-                head(move || {
+                get(move || {
                     let probe_count = Arc::clone(&probe_count);
                     async move {
                         probe_count.fetch_add(1, Ordering::SeqCst);
@@ -966,7 +974,7 @@ mod tests {
             )
             .route(
                 "/slow",
-                head(move || {
+                get(move || {
                     let slow_probe = Arc::clone(&slow_probe);
                     async move {
                         slow_probe.fetch_add(1, Ordering::SeqCst);
@@ -1105,14 +1113,14 @@ mod tests {
 
     #[tokio::test]
     async fn probe_targets_fallback_and_paused_services_are_respected() {
-        use axum::{Router, extract::Path, routing::head};
+        use axum::{Router, extract::Path, routing::get};
         use tokio::sync::{Semaphore, mpsc};
 
         let (started, mut starts) = mpsc::unbounded_channel();
         let release = Arc::new(Semaphore::new(0));
         let app = Router::new().route(
             "/{path}",
-            head({
+            get({
                 let release = Arc::clone(&release);
                 move |Path(path): Path<String>| {
                     let started = started.clone();
@@ -1248,7 +1256,7 @@ mod tests {
 
     #[tokio::test]
     async fn scheduling_limits_concurrency_and_finishes_queued_sites() {
-        use axum::{Router, extract::Path, routing::head};
+        use axum::{Router, extract::Path, routing::get};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::{Semaphore, mpsc};
 
@@ -1258,7 +1266,7 @@ mod tests {
         let (started, mut starts) = mpsc::unbounded_channel();
         let app = Router::new().route(
             "/{site}",
-            head({
+            get({
                 let active = Arc::clone(&active);
                 let peak = Arc::clone(&peak);
                 let release = Arc::clone(&release);
@@ -1615,11 +1623,11 @@ mod tests {
 
     #[tokio::test]
     async fn response_time_is_only_recorded_for_successful_probes() {
-        use axum::{Router, http::StatusCode, routing::head};
+        use axum::{Router, http::StatusCode, routing::get};
 
         let app = Router::new()
-            .route("/up", head(|| async { StatusCode::OK }))
-            .route("/down", head(|| async { StatusCode::SERVICE_UNAVAILABLE }));
+            .route("/up", get(|| async { StatusCode::OK }))
+            .route("/down", get(|| async { StatusCode::SERVICE_UNAVAILABLE }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1645,6 +1653,43 @@ mod tests {
             history.back().unwrap().failure,
             Some(ProbeFailure::HttpStatus)
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn probes_use_get_and_follow_redirects_to_get_only_endpoints() {
+        use axum::{Router, http::StatusCode, response::Redirect, routing::get};
+
+        let app = Router::new()
+            .route(
+                "/home",
+                get(|| async { StatusCode::OK }).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+            )
+            .route(
+                "/hermes",
+                get(|| async { Redirect::temporary("/login?next=%2F") }),
+            )
+            .route(
+                "/login",
+                get(|| async { StatusCode::OK }).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+            )
+            .route(
+                "/unavailable",
+                get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        for path in ["home", "hermes"] {
+            let result = check_site_status(&client, &format!("http://{address}/{path}")).await;
+            assert_eq!(result.status, UptimeStatus::Up, "{path}");
+            assert_eq!(result.http_status, Some(200));
+        }
+        let result = check_site_status(&client, &format!("http://{address}/unavailable")).await;
+        assert_eq!(result.status, UptimeStatus::Down);
+        assert_eq!(result.http_status, Some(503));
         server.abort();
     }
 
@@ -1704,12 +1749,12 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_local_probe_times_out_with_timeout_category() {
-        use axum::{Router, routing::head};
+        use axum::{Router, routing::get};
         let (started, received) = tokio::sync::oneshot::channel();
         let started = Arc::new(std::sync::Mutex::new(Some(started)));
         let app = Router::new().route(
             "/",
-            head(move || {
+            get(move || {
                 let started = Arc::clone(&started);
                 async move {
                     if let Some(sender) = started.lock().unwrap().take() {

@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
+mod api;
 mod config;
 mod error;
 mod icons;

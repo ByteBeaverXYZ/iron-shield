@@ -32,19 +32,18 @@ pub fn default_monitor_interval_secs() -> u64 {
 /// # Fields
 ///
 /// * `site_name` - The name of the site displayed in the page title
-/// * `clock` - The format in which to display the clock
 /// * `opentelemetry_endpoint` - Optional HTTP endpoint to send uptime telemetry to
 /// * `sites` - A vector of bookmarked sites to display on the dashboard
 ///
 /// # Examples
 ///
 /// ```
-/// use iron_shield::config::{Config, Clock};
+/// use iron_shield::config::Config;
 /// use iron_shield::config::Site;
 ///
 /// let config = Config {
+///     settings_token: None,
 ///     site_name: "My Dashboard".to_string(),
-///     clock: Clock::Hour24,
 ///     opentelemetry_endpoint: None,
 ///     sites: vec![
 ///         Site {
@@ -64,12 +63,12 @@ pub fn default_monitor_interval_secs() -> u64 {
 /// ```
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Config {
+    /// Bearer token required for settings updates; omitted or empty disables updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_token: Option<String>,
     /// Name of the site displayed in the page title
     #[serde(default = "default_site_name")]
     pub site_name: String,
-    /// Clock format to use (24-hour, 12-hour, or no clock)
-    #[serde(default)]
-    pub clock: Clock,
     /// Optional endpoint to forward uptime telemetry snapshots to
     #[serde(default)]
     pub opentelemetry_endpoint: Option<String>,
@@ -206,12 +205,11 @@ impl Default for Config {
     ///
     /// The default configuration includes:
     /// - Site name: "Iron Shield Dashboard" (using the `default_site_name` function)
-    /// - Clock: `Clock::None` (no clock displayed)
     /// - Sites: An empty vector of sites
     fn default() -> Self {
         Config {
+            settings_token: None,
             site_name: default_site_name(),
-            clock: Clock::None,
             opentelemetry_endpoint: None,
             sites: Vec::new(),
         }
@@ -320,77 +318,6 @@ fn default_site_name() -> String {
     "Iron Shield Dashboard".to_string()
 }
 
-/// Clock format options
-///
-/// Defines the format in which to display the time on the dashboard.
-/// The enum supports serialization and deserialization for configuration persistence.
-///
-/// # Variants
-///
-/// * `None` - No clock is displayed on the dashboard
-/// * `Hour24` - Time is displayed in 24-hour format (e.g., 13:00)
-/// * `Hour12` - Time is displayed in 12-hour format with AM/PM (e.g., 1:00 PM)
-///
-/// # Examples
-///
-/// ```
-/// use iron_shield::config::Clock;
-///
-/// let clock_format = Clock::Hour24;
-/// match clock_format {
-///     Clock::None => println!("No clock displayed"),
-///     Clock::Hour24 => println!("Using 24-hour format"),
-///     Clock::Hour12 => println!("Using 12-hour format"),
-/// }
-///
-/// assert_eq!(clock_format, Clock::Hour24);
-/// ```
-#[derive(Debug, Default, Deserialize, Serialize, PartialEq, Clone)]
-pub enum Clock {
-    /// No clock displayed
-    #[default]
-    None,
-    /// 24-hour format (e.g., 13:00)
-    Hour24,
-    /// 12-hour format with AM/PM (e.g., 1:00 PM)
-    Hour12,
-}
-
-impl std::fmt::Display for Clock {
-    /// Formats the Clock enum to its string representation
-    ///
-    /// This implementation allows the Clock enum to be converted to its string representation,
-    /// which is used for serialization and in API responses. The mapping is:
-    /// - `Clock::Hour24` becomes "24hour"
-    /// - `Clock::Hour12` becomes "12hour"
-    /// - `Clock::None` becomes "none"
-    ///
-    /// # Arguments
-    ///
-    /// * `f` - The formatter to write the string representation to
-    ///
-    /// # Returns
-    ///
-    /// Returns `std::fmt::Result` indicating success or failure of the formatting operation
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use iron_shield::config::Clock;
-    ///
-    /// assert_eq!(Clock::Hour24.to_string(), "24hour");
-    /// assert_eq!(Clock::Hour12.to_string(), "12hour");
-    /// assert_eq!(Clock::None.to_string(), "none");
-    /// ```
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Clock::Hour24 => f.write_str("24hour"),
-            Clock::Hour12 => f.write_str("12hour"),
-            Clock::None => f.write_str("none"),
-        }
-    }
-}
-
 /// A wrapper around Config that provides interior mutability and file watching capabilities
 ///
 /// This struct handles loading the configuration file and automatically reloading it
@@ -468,7 +395,11 @@ impl ConfigWatcher {
         // Create the config watcher
         let watcher_config = config_rwlock.clone();
         let (tx, rx) = mpsc::unbounded_channel();
-        let config_path_for_watcher = config_path.clone();
+        let config_path_for_watcher = if config_path.is_absolute() {
+            config_path.clone()
+        } else {
+            std::env::current_dir()?.join(config_path)
+        };
 
         let mut watcher =
             recommended_watcher(move |res: std::result::Result<Event, notify::Error>| {
@@ -498,9 +429,12 @@ impl ConfigWatcher {
                 ))
             })?;
 
-        // Add the config file to the watcher
+        // Watching the directory also catches editors replacing the file atomically.
         watcher
-            .watch(config_path, RecursiveMode::NonRecursive)
+            .watch(
+                config_path_for_parent(config_path).as_path(),
+                RecursiveMode::NonRecursive,
+            )
             .map_err(|e| {
                 crate::error::IronShieldError::Generic(format!("Failed to watch config file: {e}"))
             })?;
@@ -513,25 +447,23 @@ impl ConfigWatcher {
             let mut reload_rx = rx;
             let reload_config_path = config_path.clone(); // Clone for reload task
             async move {
-                loop {
-                    if reload_rx.recv().await.is_some() {
-                        match Config::load(&reload_config_path) {
-                            Ok(new_config) => {
-                                let number_of_sites = new_config.sites.len();
-                                info!("Reloading configuration with {number_of_sites} sites");
+                while reload_rx.recv().await.is_some() {
+                    match Config::load(&reload_config_path) {
+                        Ok(new_config) => {
+                            let number_of_sites = new_config.sites.len();
+                            info!("Reloading configuration with {number_of_sites} sites");
 
-                                {
-                                    if let Ok(mut config_guard) = config_inner.write() {
-                                        *config_guard = new_config;
-                                        info!("Configuration updated successfully");
-                                    } else {
-                                        error!("Failed to acquire config write lock");
-                                    }
+                            {
+                                if let Ok(mut config_guard) = config_inner.write() {
+                                    *config_guard = new_config;
+                                    info!("Configuration updated successfully");
+                                } else {
+                                    error!("Failed to acquire config write lock");
                                 }
                             }
-                            Err(e) => {
-                                error!("Failed to reload configuration: {e}");
-                            }
+                        }
+                        Err(e) => {
+                            error!("Failed to reload configuration: {e}");
                         }
                     }
                 }
@@ -582,11 +514,50 @@ impl ConfigWatcher {
     }
 }
 
+fn config_path_for_parent(path: &std::path::Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+    absolute
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;
+
+    #[tokio::test]
+    async fn watcher_reloads_atomic_replacements_and_keeps_last_valid_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json5");
+        std::fs::write(&path, "{site_name: 'Before', settings_token: 'first'}").unwrap();
+        let watcher = ConfigWatcher::new(&path).unwrap();
+        let config = watcher.get_config();
+        let next = dir.path().join("next.json5");
+        std::fs::write(&next, "{site_name: 'After', settings_token: 'second'}").unwrap();
+        std::fs::rename(&next, &path).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if config.read().unwrap().settings_token.as_deref() == Some("second") {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        std::fs::write(&path, "{invalid").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let current = config.read().unwrap();
+        assert_eq!(current.site_name, "After");
+        assert_eq!(current.settings_token.as_deref(), Some("second"));
+    }
 
     #[test]
     fn toml_and_json5_load_equivalent_launcher_configuration() {
@@ -609,11 +580,10 @@ mod tests {
     }
 
     #[test]
-    fn clock_display_formats_all_variants() {
-        assert_eq!(Clock::Hour24.to_string(), "24hour");
-        assert_eq!(Clock::Hour12.to_string(), "12hour");
-        assert_eq!(Clock::None.to_string(), "none");
-        assert_eq!(Clock::default(), Clock::None);
+    fn example_configuration_loads_without_clock() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config.example.json5");
+        let config = Config::load(&path).expect("example configuration should load");
+        assert!(serde_json::to_value(config).unwrap().get("clock").is_none());
     }
 
     #[test]
@@ -624,7 +594,6 @@ mod tests {
             temp_file,
             r#"{{
                 site_name: "Custom Site",
-                clock: "Hour12",
                 sites: [
                     {{
                         id: "docs",
@@ -645,7 +614,6 @@ mod tests {
             .expect("Expected configuration to load successfully");
 
         assert_eq!(config.site_name, "Custom Site");
-        assert_eq!(config.clock, Clock::Hour12);
         assert_eq!(config.sites.len(), 1);
         assert_eq!(config.sites[0].name, "Docs");
         assert_eq!(config.sites[0].category, "Reference");
@@ -681,7 +649,6 @@ mod tests {
             .expect("Expected configuration to load successfully");
 
         assert_eq!(config.site_name, default_site_name());
-        assert_eq!(config.clock, Clock::None);
         assert_eq!(config.sites.len(), 1);
         assert_eq!(config.sites[0].category, "");
         assert_eq!(config.sites[0].monitor_interval_secs, 900);
@@ -794,7 +761,6 @@ mod tests {
         let config = Config::default();
 
         assert_eq!(config.site_name, "Iron Shield Dashboard");
-        assert_eq!(config.clock, Clock::None);
         assert!(config.sites.is_empty());
     }
 

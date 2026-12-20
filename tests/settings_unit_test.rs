@@ -4,7 +4,7 @@ use axum::{
     response::IntoResponse,
 };
 use http_body_util::BodyExt; // For .collect()
-use iron_shield::config::{Clock, Config, DEFAULT_MONITOR_INTERVAL_SECS};
+use iron_shield::config::{Config, DEFAULT_MONITOR_INTERVAL_SECS};
 use iron_shield::error::IronShieldError;
 use iron_shield::settings::{ConfigUpdate, SiteUpdate};
 use iron_shield::uptime::UptimeState;
@@ -20,7 +20,6 @@ use tokio_util::sync::CancellationToken;
 async fn test_config_update_validate_valid() {
     let config_update = ConfigUpdate {
         site_name: "Test Site".to_string(),
-        clock: "24hour".to_string(),
         opentelemetry_endpoint: None,
         sites: vec![
             SiteUpdate {
@@ -65,7 +64,6 @@ async fn test_config_update_validate_valid() {
 async fn test_config_update_validate_empty_site_name() {
     let config_update = ConfigUpdate {
         site_name: String::new(),
-        clock: "24hour".to_string(),
         opentelemetry_endpoint: None,
         sites: vec![],
     };
@@ -78,26 +76,9 @@ async fn test_config_update_validate_empty_site_name() {
 }
 
 #[tokio::test]
-async fn test_config_update_validate_invalid_clock_format() {
-    let config_update = ConfigUpdate {
-        site_name: "Test Site".to_string(),
-        clock: "invalid".to_string(),
-        opentelemetry_endpoint: None,
-        sites: vec![],
-    };
-
-    let err = config_update.validate().unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        IronShieldError::from("Invalid clock format").to_string()
-    );
-}
-
-#[tokio::test]
 async fn test_config_update_validate_empty_site_entry_name() {
     let config_update = ConfigUpdate {
         site_name: "Test Site".to_string(),
-        clock: "24hour".to_string(),
         opentelemetry_endpoint: None,
         sites: vec![SiteUpdate {
             launcher_only: false,
@@ -128,7 +109,6 @@ async fn test_config_update_validate_empty_site_entry_name() {
 async fn test_config_update_validate_empty_site_entry_url() {
     let config_update = ConfigUpdate {
         site_name: "Test Site".to_string(),
-        clock: "24hour".to_string(),
         opentelemetry_endpoint: None,
         sites: vec![SiteUpdate {
             launcher_only: false,
@@ -159,7 +139,6 @@ async fn test_config_update_validate_empty_site_entry_url() {
 async fn test_config_update_validate_invalid_site_entry_url() {
     let config_update = ConfigUpdate {
         site_name: "Test Site".to_string(),
-        clock: "24hour".to_string(),
         opentelemetry_endpoint: None,
         sites: vec![SiteUpdate {
             launcher_only: false,
@@ -189,8 +168,8 @@ async fn test_config_update_validate_invalid_site_entry_url() {
 // Helper function to create a test UptimeState
 fn create_test_uptime_state(config_file_path: PathBuf) -> Arc<UptimeState> {
     let config = Config {
+        settings_token: None,
         site_name: "Initial Site".to_string(),
-        clock: Clock::Hour24,
         opentelemetry_endpoint: None,
         sites: vec![],
     };
@@ -217,10 +196,10 @@ async fn test_save_config_success() {
         .expect("Failed to write initial config file in test_save_config_success");
 
     let state = create_test_uptime_state(temp_config_path.clone());
+    state.config.write().unwrap().settings_token = Some("keep-this-token".into());
 
     let payload = ConfigUpdate {
         site_name: "Updated Site Name".to_string(),
-        clock: "12hour".to_string(),
         opentelemetry_endpoint: None,
         sites: vec![SiteUpdate {
             launcher_only: false,
@@ -258,6 +237,7 @@ async fn test_save_config_success() {
     let file_content = fs::read_to_string(&temp_config_path)
         .expect("Failed to read updated config file in test_save_config_success");
     let saved: Config = json5::from_str(&file_content).unwrap();
+    assert_eq!(saved.settings_token.as_deref(), Some("keep-this-token"));
     assert!(iron_shield::config::valid_site_id(&saved.sites[0].id));
     assert_eq!(saved.sites[0].name, "New Site");
     assert_eq!(
@@ -272,7 +252,6 @@ async fn test_save_config_success() {
         .read()
         .expect("Failed to acquire config read lock in test_save_config_success"); // Removed .await
     assert_eq!(config_guard.site_name, "Updated Site Name");
-    assert_eq!(config_guard.clock, Clock::Hour12);
     assert_eq!(config_guard.sites.len(), 1);
     assert_eq!(config_guard.sites[0].name, "New Site");
     assert_eq!(config_guard.sites[0].id, saved.sites[0].id);
@@ -292,7 +271,6 @@ async fn test_save_config_invalid_payload() {
 
     let payload = ConfigUpdate {
         site_name: String::new(), // Invalid site name
-        clock: "24hour".to_string(),
         opentelemetry_endpoint: None,
         sites: vec![],
     };
@@ -308,8 +286,8 @@ async fn test_save_config_invalid_payload() {
     let body_string = String::from_utf8(body_bytes.to_vec())
         .expect("Failed to convert response body to string in save_config_invalid_payload test");
 
-    assert_eq!(parts.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body_string, "Error: Site name cannot be empty");
+    assert_eq!(parts.status, StatusCode::BAD_REQUEST);
+    assert_eq!(body_string, r#"{"error":"Invalid configuration"}"#);
 
     // Verify file content is unchanged (or still initial empty json)
     let file_content = fs::read_to_string(&temp_config_path)
@@ -328,7 +306,7 @@ async fn test_save_config_invalid_payload() {
 fn probe_url_validation_allows_omission_and_rejects_invalid_targets() {
     let mut payload: ConfigUpdate = serde_json::from_str(
         r#"{
-        "site_name":"Dashboard", "clock":"none", "sites":[{
+        "site_name":"Dashboard", "sites":[{
             "name":"Example", "url":"https://example.com", "category":"", "tags":[]
         }]
     }"#,

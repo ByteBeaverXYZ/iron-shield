@@ -69,7 +69,6 @@
     --color-night-gradient-start: oklab(0.383418 0.093544 -0.108582);
     --color-night-gradient-end: oklab(0.778663 -0.11702 -0.056145);
     --color-shadow: oklab(0 0 0 / 0.2);
-    --color-border-clock: oklab(1 0 0 / 0.18);
     --color-white: oklab(1 0 0);
     --color-overlay-filters: oklab(0 0 0 / 0.75);
     --color-shadow-filters: oklab(0 0 0 / 0.45);
@@ -95,8 +94,6 @@
     --color-focus-ring: oklab(0.85 -0.02 -0.12);
     --focus-ring-offset: 4px;
 
-    --theme-clock-bg: var(--color-surface);
-    --theme-clock-bg-hover: var(--color-surface-hover);
     --theme-button-bg: var(--color-surface);
     --theme-button-bg-hover: var(--color-surface-hover);
     --theme-button-border: var(--color-border);
@@ -108,13 +105,10 @@
     --theme-btn-primary-bg-hover: var(--color-accent-secondary);
     --theme-btn-secondary-bg: var(--color-bg-tertiary);
     --theme-btn-secondary-bg-hover: var(--color-bg-secondary);
-    --theme-clock-text: var(--color-white);
     --theme-site-name-text: var(--color-text-primary);
 }
 
 :root[data-theme="light"] {
-    --theme-clock-bg: oklab(1 0 0 / 0.65);
-    --theme-clock-bg-hover: oklab(1 0 0 / 0.75);
     --theme-button-bg: oklab(1 0 0 / 0.55);
     --theme-button-bg-hover: oklab(1 0 0 / 0.7);
     --theme-button-border: oklab(0.8 0 0 / 0.65);
@@ -126,7 +120,6 @@
     --theme-btn-primary-bg-hover: oklab(0.69 -0.04 -0.14);
     --theme-btn-secondary-bg: oklab(0.98 0 0 / 0.75);
     --theme-btn-secondary-bg-hover: oklab(0.94 0 0 / 0.85);
-    --theme-clock-text: oklab(0.19 0 0);
     --theme-site-name-text: oklab(0.2 0 0);
 }
 
@@ -290,7 +283,6 @@ textarea:focus-visible {
     --dialog-panel-bg: light-dark(#eff1f5, #303446);
     --dialog-panel-border: light-dark(#bcc0cc, #51576d);
     --color-focus-ring: #babbf1;
-    --theme-clock-text: var(--color-text-primary);
     color-scheme: dark;
 }
 

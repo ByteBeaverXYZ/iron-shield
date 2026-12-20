@@ -181,8 +181,8 @@ struct SiteCheckResult {
 /// use tokio_util::sync::CancellationToken;
 ///
 /// let config = Arc::new(RwLock::new(Config {
+///     settings_token: None,
 ///     site_name: "Test Site".to_string(),
-///     clock: iron_shield::config::Clock::None,
 ///     opentelemetry_endpoint: None,
 ///     sites: vec![],
 /// }));
@@ -643,6 +643,52 @@ pub async fn uptime_stream(
     let stream = uptime_stream.merge(maintenance_stream);
 
     Sse::new(stream)
+}
+
+/// Stream caller-specific snapshots, refreshing even when inventory changes independently of probes.
+pub async fn filtered_uptime_stream(
+    State(state): State<Arc<UptimeState>>,
+    axum::Extension(inventory): axum::Extension<Option<Arc<crate::nebula::Inventory>>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<axum::response::sse::Event, Infallible>>> {
+    let maintenance =
+        BroadcastStream::new(state.shutdown_events.subscribe()).filter_map(|result| {
+            result.ok().map(|message| {
+                Ok(axum::response::sse::Event::default()
+                    .event("maintenance")
+                    .data(message))
+            })
+        });
+    let updates = BroadcastStream::new(state.updates.subscribe()).map(|_| ());
+    let ticks =
+        tokio_stream::wrappers::IntervalStream::new(tokio::time::interval(Duration::from_secs(1)))
+            .map(|_| ());
+    let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(peer))| peer);
+    let snapshots = ticks.merge(updates).map(move |()| {
+        let allowed = state
+            .config
+            .read()
+            .ok()
+            .map(|config| match (&inventory, peer) {
+                (Some(inventory), Some(peer)) => {
+                    crate::nebula::visible_sites(&inventory.resolve_peer(peer), &config.sites)
+                        .into_iter()
+                        .map(|site| site.id.clone())
+                        .collect::<std::collections::HashSet<_>>()
+                }
+                _ => config.sites.iter().map(|site| site.id.clone()).collect(),
+            })
+            .unwrap_or_default();
+        let snapshot: Vec<_> = snapshot_current_histories(&state)
+            .into_iter()
+            .filter(|item| allowed.contains(&item.site_id))
+            .collect();
+        Ok(axum::response::sse::Event::default()
+            .event("snapshot")
+            .json_data(snapshot)
+            .unwrap_or_else(|_| axum::response::sse::Event::default().data("Error")))
+    });
+    Sse::new(snapshots.merge(maintenance))
 }
 
 /// Helper function to calculate the uptime percentage based on site history
@@ -1598,8 +1644,8 @@ mod tests {
     fn test_uptime_state_creation() {
         // Create a mock config
         let config = Arc::new(RwLock::new(Config {
+            settings_token: None,
             site_name: "Test Site".to_string(),
-            clock: crate::config::Clock::None,
             opentelemetry_endpoint: None,
             sites: vec![],
         }));

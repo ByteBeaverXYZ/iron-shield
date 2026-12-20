@@ -55,6 +55,9 @@ Do not commit `config.json5`; it may contain internal service URLs.
   the name or URL.
 - `name` and `url` — the visible link.
 - `probe_url` — optional HTTP or HTTPS address to check; when omitted, the launch URL is checked.
+  Probes use GET, follow redirects (up to 10), and treat a final 2xx response as up.
+  Response bodies are not read. Requests time out after 10 seconds, including redirects.
+  Each completed probe is logged at the default `info` level with its site ID, final HTTP status or failure category, and successful response time; URLs are not included in these log entries.
 - `icon_path` — optional local PNG, JPEG, GIF, WebP or ICO file; overrides discovery.
 - `icon_url` — optional HTTP(S) icon URL on the same origin as `url`, tried before `/favicon.ico`. DNS names resolve only to public IPv4 destinations. Explicitly configured IP literals may use private addresses, except link-local and other non-unicast addresses; redirects are rejected.
 - `launcher_only` — set to `true` for a link without monitoring or a status badge.

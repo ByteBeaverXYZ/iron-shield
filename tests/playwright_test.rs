@@ -94,7 +94,6 @@ async fn test_config_loading() {
     // Create a temporary config file for testing
     let test_config = json!({
         "site_name": "Test Dashboard",
-        "clock": "None",
         "sites": [
             {
                 "id": "google",
@@ -156,7 +155,6 @@ async fn integration_start_up() {
     // 1. Create a temporary config file for testing
     let test_config = json!({
         "site_name": "Integration Test Dashboard",
-        "clock": "None",
         "sites": [
             {
                 "id": "google",

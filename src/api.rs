@@ -35,7 +35,7 @@ const SITE_FIELDS: &[&str] = &[
     "monitor_interval_secs",
     "disabled",
 ];
-const SETTINGS_FIELDS: &[&str] = &["site_name", "clock", "opentelemetry_endpoint"];
+const SETTINGS_FIELDS: &[&str] = &["site_name", "opentelemetry_endpoint"];
 
 fn error(status: StatusCode, message: &'static str) -> Response {
     (status, Json(json!({"error": message}))).into_response()
@@ -50,7 +50,7 @@ fn internal() -> Response {
     )
 }
 fn settings(config: &Config) -> Value {
-    json!({"site_name":config.site_name, "clock":config.clock, "opentelemetry_endpoint":config.opentelemetry_endpoint})
+    json!({"site_name":config.site_name, "opentelemetry_endpoint":config.opentelemetry_endpoint})
 }
 fn valid(config: &Config) -> bool {
     let mut ids = HashSet::new();
@@ -165,7 +165,6 @@ pub async fn patch_settings(
         data.as_object_mut().unwrap().extend(patch);
         let obj = data.as_object().unwrap();
         config.site_name = serde_json::from_value(obj["site_name"].clone()).map_err(|_| bad())?;
-        config.clock = serde_json::from_value(obj["clock"].clone()).map_err(|_| bad())?;
         config.opentelemetry_endpoint =
             serde_json::from_value(obj["opentelemetry_endpoint"].clone()).map_err(|_| bad())?;
         Ok((StatusCode::OK, settings(config)))
@@ -335,6 +334,26 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        let settings_response: Value = client
+            .get(format!("{url}/api/settings"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(settings_response.get("clock").is_none());
+        assert_eq!(
+            client
+                .patch(format!("{url}/api/settings"))
+                .json(&json!({"clock":"Hour24"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
         assert_eq!(
             client
                 .patch(format!("{url}/api/settings"))
@@ -372,6 +391,16 @@ mod tests {
         let spec: Value = serde_json::from_str(include_str!("../docs/api/openapi.json")).unwrap();
         assert_eq!(spec["openapi"], "3.1.0");
         assert!(spec["paths"]["/api/services/{id}"]["patch"].is_object());
+        assert!(
+            spec["components"]["schemas"]["Settings"]["properties"]
+                .get("clock")
+                .is_none()
+        );
+        assert!(
+            spec["components"]["schemas"]["LegacyConfigUpdate"]["properties"]
+                .get("clock")
+                .is_none()
+        );
         assert!(!include_str!("../docs/api/llms.txt").contains("settings_token"));
     }
 

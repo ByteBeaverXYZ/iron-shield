@@ -319,7 +319,7 @@ async fn change_theme(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Clock, Config, Site};
+    use crate::config::{Config, Site};
     use axum::http::StatusCode;
     use http_body_util::BodyExt;
     use std::collections::HashMap;
@@ -329,22 +329,20 @@ mod tests {
 
     /// Helper function to build a configuration for testing
     ///
-    /// Creates a simple configuration with a given site name and clock format,
+    /// Creates a simple configuration with a given site name,
     /// including a single example site for testing purposes.
     ///
     /// # Arguments
     ///
     /// * `site_name` - The name to use for the test site
-    /// * `clock` - The clock format to use in the test configuration
     ///
     /// # Returns
     ///
     /// Returns a `Config` instance suitable for testing
-    fn build_config(site_name: &str, clock: Clock) -> Config {
+    fn build_config(site_name: &str) -> Config {
         Config {
             settings_token: None,
             site_name: site_name.to_string(),
-            clock,
             opentelemetry_endpoint: None,
             sites: vec![Site {
                 access_groups: vec![],
@@ -418,7 +416,7 @@ mod tests {
 
     #[tokio::test]
     async fn renders_site_name_icons_and_runtime() {
-        let rendered = render(build_config("Test Dashboard", Clock::Hour12)).await;
+        let rendered = render(build_config("Test Dashboard")).await;
         assert!(rendered.contains("<title>Test Dashboard</title>"));
         assert!(rendered.contains("https://docs.example.com"));
         assert!(rendered.contains("site-icon"));
@@ -429,7 +427,7 @@ mod tests {
 
     #[tokio::test]
     async fn dashboard_filters_recognized_peers_and_leaves_unknown_peers_unfiltered() {
-        let mut config = build_config("Dashboard", Clock::None);
+        let mut config = build_config("Dashboard");
         config.sites[0].access_groups = vec!["family".into()];
         let mut other = config.sites[0].clone();
         other.id = "private".into();
@@ -462,7 +460,7 @@ mod tests {
     #[tokio::test]
     async fn uptime_stream_updates_when_peer_tags_change() {
         use axum::response::IntoResponse;
-        let mut config = build_config("Dashboard", Clock::None);
+        let mut config = build_config("Dashboard");
         config.sites[0].access_groups = vec!["family".into()];
         let state = build_state(config);
         state
@@ -498,7 +496,7 @@ mod tests {
 
     #[tokio::test]
     async fn escapes_site_names() {
-        let mut config = build_config("Dashboard", Clock::None);
+        let mut config = build_config("Dashboard");
         config.sites[0].name = r#"Docs " <sample>"#.into();
         let html = render(config).await;
         assert!(html.contains(r#"<span class="site-name-label">Docs " &lt;sample&gt;</span>"#));
@@ -509,7 +507,7 @@ mod tests {
 
     #[tokio::test]
     async fn launcher_only_renders_link_without_monitoring_controls() {
-        let mut config = build_config("Dashboard", Clock::None);
+        let mut config = build_config("Dashboard");
         config.sites[0].launcher_only = true;
         config.sites[0].section = "Work".into();
         config.sites[0].aliases = vec!["manual".into()];
@@ -523,7 +521,7 @@ mod tests {
     #[tokio::test]
     async fn theme_is_saved_for_this_browser_and_keeps_filters() {
         use topcoat::router::Body;
-        let app = dashboard(build_state(build_config("Dashboard", Clock::None)));
+        let app = dashboard(build_state(build_config("Dashboard")));
         let request = axum::http::Request::post("/theme")
             .header("content-type", "application/x-www-form-urlencoded")
             .body(Body::from("theme=system&q=docs&tag=work"))

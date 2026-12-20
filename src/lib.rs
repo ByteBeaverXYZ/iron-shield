@@ -37,7 +37,7 @@
 //!
 //! ## Features
 //!
-//! - **Configurable Dashboard**: Customize the site name and clock format
+//! - **Configurable Dashboard**: Customize the site name
 //! - **Uptime Monitoring**: Real-time monitoring of website availability with status indicators
 //! - **Settings API**: Dynamic configuration updates via a web interface
 //! - **Responsive UI**: Clean, minimal design that works on different screen sizes
@@ -71,7 +71,7 @@ pub mod error;
 /// Handles application configuration loading, validation, and watching. The config module
 /// provides functionality for loading settings from a JSON5 file, validating them,
 /// and automatically reloading when changes are detected. It supports various configuration
-/// options including site names, clock formats, and bookmarked sites.
+/// options including site names and bookmarked sites.
 pub mod config;
 
 /// Agent management API.

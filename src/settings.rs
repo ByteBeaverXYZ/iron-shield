@@ -1,4 +1,4 @@
-use crate::config::{Clock, Config};
+use crate::config::Config;
 use crate::error::Result;
 use crate::uptime::UptimeState;
 use axum::{
@@ -31,13 +31,11 @@ pub(crate) fn settings_token(config_path: &std::path::Path) -> Option<String> {
 /// Structure to receive configuration updates from the API
 ///
 /// This struct represents the data structure for updating the application configuration
-/// via the API. It contains all the necessary fields to update site settings, clock format,
-/// and monitored sites.
+/// via the API. It contains fields to update site settings and monitored sites.
 ///
 /// # Fields
 ///
 /// * `site_name` - The name of the site to display in the UI
-/// * `clock` - The clock format as a string ("24hour", "12hour", or "none")
 /// * `sites` - A vector of site updates to monitor
 /// * `opentelemetry_endpoint` - Optional HTTP endpoint used to forward uptime snapshots
 ///
@@ -49,7 +47,6 @@ pub(crate) fn settings_token(config_path: &std::path::Path) -> Option<String> {
 ///
 /// let config_update = ConfigUpdate {
 ///     site_name: "My Site".to_string(),
-///     clock: "24hour".to_string(),
 ///     opentelemetry_endpoint: None,
 ///     sites: vec![
 ///         SiteUpdate {
@@ -70,8 +67,6 @@ pub(crate) fn settings_token(config_path: &std::path::Path) -> Option<String> {
 pub struct ConfigUpdate {
     /// The name of the site to display in the UI
     pub site_name: String,
-    /// The clock format as a string ("24hour", "12hour", or "none")
-    pub clock: String,
     /// Optional OpenTelemetry endpoint to forward uptime snapshots to
     #[serde(default)]
     pub opentelemetry_endpoint: Option<String>,
@@ -93,7 +88,6 @@ impl ConfigUpdate {
     ///
     /// This function returns an `IronShieldError` if:
     /// - The site name is empty.
-    /// - The clock format is invalid (not "24hour", "12hour", or "none").
     /// - A site name or URL is empty.
     /// - A site URL has an invalid format.
     /// - The monitoring interval is shorter than the supported minimum.
@@ -106,7 +100,6 @@ impl ConfigUpdate {
     ///
     /// let mut config_update = ConfigUpdate {
     ///     site_name: "My Site".to_string(),
-    ///     clock: "24hour".to_string(),
     ///     opentelemetry_endpoint: None,
     ///     sites: vec![
     ///         SiteUpdate {
@@ -131,11 +124,6 @@ impl ConfigUpdate {
             return Err(crate::error::IronShieldError::from(
                 "Site name cannot be empty",
             ));
-        }
-
-        match self.clock.as_str() {
-            "24hour" | "12hour" | "none" => {}
-            _ => return Err(crate::error::IronShieldError::from("Invalid clock format")),
         }
 
         let mut ids = std::collections::HashSet::new();
@@ -277,9 +265,7 @@ pub struct SiteUpdate {
 /// It validates the incoming configuration data, converts it to the appropriate format,
 /// writes it to the configuration file, and updates the in-memory configuration.
 ///
-/// The function performs validation of the configuration data before saving, converts
-/// string-based clock format to the appropriate enum, and updates both the file system
-/// and in-memory configuration.
+/// The function validates the data and updates both the file and in-memory configuration.
 ///
 /// # Arguments
 ///
@@ -327,14 +313,6 @@ pub async fn save_config(
     let result = (|| -> Result<()> {
         // Validate the configuration update
         payload.validate()?;
-
-        // Convert the clock format string to the Clock enum
-        let clock = match payload.clock.as_str() {
-            "24hour" => Clock::Hour24,
-            "12hour" => Clock::Hour12,
-            "none" => Clock::None,
-            _ => return Err(crate::error::IronShieldError::from("Invalid clock format")),
-        };
 
         let telemetry_endpoint = payload
             .opentelemetry_endpoint
@@ -393,7 +371,6 @@ pub async fn save_config(
         let new_config = Config {
             settings_token: previous_config.settings_token,
             site_name: payload.site_name,
-            clock,
             opentelemetry_endpoint: telemetry_endpoint.clone(),
             sites,
         };
@@ -454,7 +431,6 @@ mod tests {
     fn test_config_update_validate_valid_data() {
         let config_update = ConfigUpdate {
             site_name: "Test Site".to_string(),
-            clock: "24hour".to_string(),
             opentelemetry_endpoint: None,
             sites: vec![SiteUpdate {
                 launcher_only: false,
@@ -481,19 +457,6 @@ mod tests {
     fn test_config_update_validate_empty_site_name() {
         let config_update = ConfigUpdate {
             site_name: String::new(),
-            clock: "24hour".to_string(),
-            opentelemetry_endpoint: None,
-            sites: vec![],
-        };
-
-        assert!(config_update.validate().is_err());
-    }
-
-    #[test]
-    fn test_config_update_validate_invalid_clock() {
-        let config_update = ConfigUpdate {
-            site_name: "Test Site".to_string(),
-            clock: "invalid".to_string(),
             opentelemetry_endpoint: None,
             sites: vec![],
         };
@@ -505,7 +468,6 @@ mod tests {
     fn test_config_update_validate_empty_site_fields() {
         let mut config_update = ConfigUpdate {
             site_name: "Test Site".to_string(),
-            clock: "24hour".to_string(),
             opentelemetry_endpoint: None,
             sites: vec![SiteUpdate {
                 launcher_only: false,
@@ -537,7 +499,6 @@ mod tests {
     fn test_config_update_validate_invalid_url() {
         let config_update = ConfigUpdate {
             site_name: "Test Site".to_string(),
-            clock: "24hour".to_string(),
             opentelemetry_endpoint: None,
             sites: vec![SiteUpdate {
                 launcher_only: false,
@@ -566,7 +527,6 @@ mod tests {
 
         let config_update = ConfigUpdate {
             site_name: "Test Site".to_string(),
-            clock: "24hour".to_string(),
             opentelemetry_endpoint: None,
             sites: vec![SiteUpdate {
                 launcher_only: false,
@@ -590,29 +550,9 @@ mod tests {
     }
 
     #[test]
-    fn test_config_update_validate_valid_clock_formats() {
-        let valid_clocks = vec!["24hour", "12hour", "none"];
-
-        for clock_format in valid_clocks {
-            let config_update = ConfigUpdate {
-                site_name: "Test Site".to_string(),
-                clock: clock_format.to_string(),
-                opentelemetry_endpoint: None,
-                sites: vec![],
-            };
-
-            assert!(
-                config_update.validate().is_ok(),
-                "Clock format '{clock_format}' should be valid"
-            );
-        }
-    }
-
-    #[test]
     fn test_config_update_rejects_invalid_telemetry_endpoint() {
         let config_update = ConfigUpdate {
             site_name: "Test Site".to_string(),
-            clock: "24hour".to_string(),
             opentelemetry_endpoint: Some("not a url".to_string()),
             sites: vec![],
         };
@@ -652,13 +592,11 @@ mod tests {
     fn test_config_update_creation() {
         let config_update = ConfigUpdate {
             site_name: "Test Site".to_string(),
-            clock: "12hour".to_string(),
             opentelemetry_endpoint: None,
             sites: vec![],
         };
 
         assert_eq!(config_update.site_name, "Test Site");
-        assert_eq!(config_update.clock, "12hour");
         assert!(config_update.sites.is_empty());
     }
 }

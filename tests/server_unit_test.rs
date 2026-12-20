@@ -44,7 +44,6 @@ async fn test_server_starts_and_serves_index() {
     let test_config = Config {
         settings_token: None,
         site_name: "Test Site".to_string(),
-        clock: iron_shield::config::Clock::None,
         opentelemetry_endpoint: None,
         sites: vec![Site {
             access_groups: vec![],

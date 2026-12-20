@@ -32,20 +32,18 @@ pub fn default_monitor_interval_secs() -> u64 {
 /// # Fields
 ///
 /// * `site_name` - The name of the site displayed in the page title
-/// * `clock` - The format in which to display the clock
 /// * `opentelemetry_endpoint` - Optional HTTP endpoint to send uptime telemetry to
 /// * `sites` - A vector of bookmarked sites to display on the dashboard
 ///
 /// # Examples
 ///
 /// ```
-/// use iron_shield::config::{Config, Clock};
+/// use iron_shield::config::Config;
 /// use iron_shield::config::Site;
 ///
 /// let config = Config {
 ///     settings_token: None,
 ///     site_name: "My Dashboard".to_string(),
-///     clock: Clock::Hour24,
 ///     opentelemetry_endpoint: None,
 ///     sites: vec![
 ///         Site {
@@ -71,9 +69,6 @@ pub struct Config {
     /// Name of the site displayed in the page title
     #[serde(default = "default_site_name")]
     pub site_name: String,
-    /// Clock format to use (24-hour, 12-hour, or no clock)
-    #[serde(default)]
-    pub clock: Clock,
     /// Optional endpoint to forward uptime telemetry snapshots to
     #[serde(default)]
     pub opentelemetry_endpoint: Option<String>,
@@ -210,13 +205,11 @@ impl Default for Config {
     ///
     /// The default configuration includes:
     /// - Site name: "Iron Shield Dashboard" (using the `default_site_name` function)
-    /// - Clock: `Clock::None` (no clock displayed)
     /// - Sites: An empty vector of sites
     fn default() -> Self {
         Config {
             settings_token: None,
             site_name: default_site_name(),
-            clock: Clock::None,
             opentelemetry_endpoint: None,
             sites: Vec::new(),
         }
@@ -323,77 +316,6 @@ impl Config {
 /// Returns the default site name as a String: "Iron Shield Dashboard"
 fn default_site_name() -> String {
     "Iron Shield Dashboard".to_string()
-}
-
-/// Clock format options
-///
-/// Defines the format in which to display the time on the dashboard.
-/// The enum supports serialization and deserialization for configuration persistence.
-///
-/// # Variants
-///
-/// * `None` - No clock is displayed on the dashboard
-/// * `Hour24` - Time is displayed in 24-hour format (e.g., 13:00)
-/// * `Hour12` - Time is displayed in 12-hour format with AM/PM (e.g., 1:00 PM)
-///
-/// # Examples
-///
-/// ```
-/// use iron_shield::config::Clock;
-///
-/// let clock_format = Clock::Hour24;
-/// match clock_format {
-///     Clock::None => println!("No clock displayed"),
-///     Clock::Hour24 => println!("Using 24-hour format"),
-///     Clock::Hour12 => println!("Using 12-hour format"),
-/// }
-///
-/// assert_eq!(clock_format, Clock::Hour24);
-/// ```
-#[derive(Debug, Default, Deserialize, Serialize, PartialEq, Clone)]
-pub enum Clock {
-    /// No clock displayed
-    #[default]
-    None,
-    /// 24-hour format (e.g., 13:00)
-    Hour24,
-    /// 12-hour format with AM/PM (e.g., 1:00 PM)
-    Hour12,
-}
-
-impl std::fmt::Display for Clock {
-    /// Formats the Clock enum to its string representation
-    ///
-    /// This implementation allows the Clock enum to be converted to its string representation,
-    /// which is used for serialization and in API responses. The mapping is:
-    /// - `Clock::Hour24` becomes "24hour"
-    /// - `Clock::Hour12` becomes "12hour"
-    /// - `Clock::None` becomes "none"
-    ///
-    /// # Arguments
-    ///
-    /// * `f` - The formatter to write the string representation to
-    ///
-    /// # Returns
-    ///
-    /// Returns `std::fmt::Result` indicating success or failure of the formatting operation
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use iron_shield::config::Clock;
-    ///
-    /// assert_eq!(Clock::Hour24.to_string(), "24hour");
-    /// assert_eq!(Clock::Hour12.to_string(), "12hour");
-    /// assert_eq!(Clock::None.to_string(), "none");
-    /// ```
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Clock::Hour24 => f.write_str("24hour"),
-            Clock::Hour12 => f.write_str("12hour"),
-            Clock::None => f.write_str("none"),
-        }
-    }
 }
 
 /// A wrapper around Config that provides interior mutability and file watching capabilities
@@ -658,11 +580,10 @@ mod tests {
     }
 
     #[test]
-    fn clock_display_formats_all_variants() {
-        assert_eq!(Clock::Hour24.to_string(), "24hour");
-        assert_eq!(Clock::Hour12.to_string(), "12hour");
-        assert_eq!(Clock::None.to_string(), "none");
-        assert_eq!(Clock::default(), Clock::None);
+    fn example_configuration_loads_without_clock() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config.example.json5");
+        let config = Config::load(&path).expect("example configuration should load");
+        assert!(serde_json::to_value(config).unwrap().get("clock").is_none());
     }
 
     #[test]
@@ -673,7 +594,6 @@ mod tests {
             temp_file,
             r#"{{
                 site_name: "Custom Site",
-                clock: "Hour12",
                 sites: [
                     {{
                         id: "docs",
@@ -694,7 +614,6 @@ mod tests {
             .expect("Expected configuration to load successfully");
 
         assert_eq!(config.site_name, "Custom Site");
-        assert_eq!(config.clock, Clock::Hour12);
         assert_eq!(config.sites.len(), 1);
         assert_eq!(config.sites[0].name, "Docs");
         assert_eq!(config.sites[0].category, "Reference");
@@ -730,7 +649,6 @@ mod tests {
             .expect("Expected configuration to load successfully");
 
         assert_eq!(config.site_name, default_site_name());
-        assert_eq!(config.clock, Clock::None);
         assert_eq!(config.sites.len(), 1);
         assert_eq!(config.sites[0].category, "");
         assert_eq!(config.sites[0].monitor_interval_secs, 900);
@@ -843,7 +761,6 @@ mod tests {
         let config = Config::default();
 
         assert_eq!(config.site_name, "Iron Shield Dashboard");
-        assert_eq!(config.clock, Clock::None);
         assert!(config.sites.is_empty());
     }
 

@@ -4,14 +4,14 @@ Documentation is public. All management reads and writes require `Authorization:
 
 ## Operations
 
-- `GET /api/settings`: global settings (`site_name`, `clock`, `opentelemetry_endpoint`).
+- `GET /api/settings`: global settings (`site_name`, `opentelemetry_endpoint`).
 - `PATCH /api/settings`: modify supplied global fields.
 - `GET /api/services`: list services.
 - `POST /api/services`: create a service; `name`, `url`, and `tags` are required. `id` may be supplied or generated.
 - `GET /api/services/{id}`: read one service.
 - `PATCH /api/services/{id}`: modify supplied fields; `id` cannot be changed.
 - `DELETE /api/services/{id}`: delete a service.
-- `POST /api/config`: legacy whole-configuration replacement; this is also token protected. Its clock values are `24hour`, `12hour`, and `none`; see the `LegacyConfigUpdate` schema in `/openapi.json`.
+- `POST /api/config`: legacy whole-configuration replacement; this is also token protected. See the `LegacyConfigUpdate` schema in `/openapi.json`.
 
 Service fields are `id`, `name`, `url`, `tags`, `access_groups`, `icon_path`, `icon_url`, `probe_url`, `launcher_only`, `section`, `pinned`, `order`, `short_label`, `aliases`, `category`, `monitor_interval_secs`, and `disabled`. Optional string fields can be cleared with `null`. Omitted fields remain unchanged on PATCH; unknown fields are rejected. JSON fields and defaults are specified in `/openapi.json`.
 

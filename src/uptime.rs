@@ -182,7 +182,6 @@ struct SiteCheckResult {
 /// let config = Arc::new(RwLock::new(Config {
 ///     settings_token: None,
 ///     site_name: "Test Site".to_string(),
-///     clock: iron_shield::config::Clock::None,
 ///     opentelemetry_endpoint: None,
 ///     sites: vec![],
 /// }));
@@ -1639,7 +1638,6 @@ mod tests {
         let config = Arc::new(RwLock::new(Config {
             settings_token: None,
             site_name: "Test Site".to_string(),
-            clock: crate::config::Clock::None,
             opentelemetry_endpoint: None,
             sites: vec![],
         }));

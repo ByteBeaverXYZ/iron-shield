@@ -540,14 +540,6 @@
           "site_name": {
             "type": "string"
           },
-          "clock": {
-            "type": "string",
-            "enum": [
-              "Hour12",
-              "Hour24",
-              "None"
-            ]
-          },
           "opentelemetry_endpoint": {
             "type": [
               "string",
@@ -628,20 +620,11 @@
         "type": "object",
         "required": [
           "site_name",
-          "clock",
           "sites"
         ],
         "properties": {
           "site_name": {
             "type": "string"
-          },
-          "clock": {
-            "type": "string",
-            "enum": [
-              "24hour",
-              "12hour",
-              "none"
-            ]
           },
           "opentelemetry_endpoint": {
             "type": [

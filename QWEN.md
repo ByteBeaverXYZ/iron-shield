@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Iron Shield is a Rust-based web application that serves as a customizable launcher & uptime monitor. The application provides a clean, minimal interface with integrated features like a digital clock and bookmark-style links to monitored websites.
+Iron Shield is a Rust-based web application that serves as a customizable launcher & uptime monitor. The application provides a clean, minimal interface with integrated features like bookmark-style links to monitored websites.
 
 The project is built using the Axum web framework and utilizes the Askama templating engine for server-side rendering. It follows a modular architecture with separate concerns for configuration, site management, and web server functionality.
 
@@ -45,12 +45,6 @@ The project uses several key Rust crates:
 - `notify`: File system watching and notifications
 
 ## Features
-
-### Clock Display
-
-- Supports both standard and military time formats
-- Updates in real-time using JavaScript
-- Configurable via the application settings
 
 ### Site Bookmarks
 
@@ -144,7 +138,6 @@ If browser automation is required in the future:
 The application configuration is currently hardcoded in the `config.rs` file but follows a pattern that could support external configuration. The configuration includes:
 
 - `site_name`: Name displayed in the page title
-- `clock`: Time format (valid values are `TwelveHour` for standard 12-hour format with AM/PM, `TwentyFourHour` for military time format, or `NoClock` to display no clock). The default is `NoClock`.
 
 ## Development Conventions
 
@@ -162,7 +155,6 @@ The application configuration is currently hardcoded in the `config.rs` file but
 
 ### Frontend JavaScript
 
-- Simple DOM manipulation for clock functionality
 - Event handling for page lifecycle
 - Data attributes used to pass configuration from backend to frontend
 

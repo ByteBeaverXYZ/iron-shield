@@ -2,8 +2,6 @@
     "site_name": "My Iron Shield Dashboard",
     "clock": "Hour24",
     "opentelemetry_endpoint": null,
-    // Set a private token to enable authenticated settings API changes.
-    "settings_token": null,
     "sites": [
         {
             "id": "google",

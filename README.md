@@ -153,7 +153,7 @@ acceptance criteria and release gates.
 
 ## Security notes
 
-The settings API requires a bearer token stored in the configuration file. Keep
+The settings API requires a bearer token stored in a separate token file. Keep
 that file private and out of Git. Launcher visibility is a presentation feature,
 not access control: Nebula and the underlying services must enforce access.
 
@@ -162,3 +162,5 @@ not access control: Nebula and the underlying services must enforce access.
 See [Configure visibility and settings](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.03%20Configure%20visibility%20and%20settings.md)
 for environment variables, group matching, unidentified callers, token setup,
 and configuration reload behavior.
+
+Discover the management API at `/llms.txt`, `/api/docs`, and `/openapi.json`.

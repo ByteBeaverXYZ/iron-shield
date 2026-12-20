@@ -37,25 +37,24 @@ async fn settings_auth(
     request: Request,
     next: Next,
 ) -> Response {
-    let allowed = state.config.read().ok().is_some_and(|config| {
-        let Some(token) = config
-            .settings_token
-            .as_deref()
-            .filter(|token| !token.is_empty())
-        else {
-            return false;
-        };
-        let provided = request
-            .headers()
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "));
-        provided.is_some_and(|value| bool::from(token.as_bytes().ct_eq(value.as_bytes())))
-    });
+    let token = crate::settings::settings_token(&state.config_file_path);
+    let provided = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let allowed = token
+        .as_deref()
+        .zip(provided)
+        .is_some_and(|(token, value)| bool::from(token.as_bytes().ct_eq(value.as_bytes())));
     if allowed {
         next.run(request).await
     } else {
-        axum::http::StatusCode::UNAUTHORIZED.into_response()
+        (
+            axum::http::StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({"error":"Unauthorized"})),
+        )
+            .into_response()
     }
 }
 
@@ -132,6 +131,15 @@ pub async fn run(
     let config_watcher = ConfigWatcher::new(&config_path)?;
     let config_rwlock = config_watcher.get_config(); // Get the Arc<RwLock<Config>>
 
+    if config_rwlock
+        .read()
+        .ok()
+        .is_some_and(|config| config.settings_token.is_some())
+    {
+        tracing::warn!(
+            "settings_token in the main configuration is no longer used; move it to the settings token file"
+        );
+    }
     info!("Configuration loaded and watcher initialized successfully");
 
     // Create uptime state with the config from ConfigWatcher
@@ -219,6 +227,39 @@ pub async fn run(
         .unwrap_or_default();
     let app = Router::new()
         .route(
+            "/llms.txt",
+            get(|| async {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/plain; charset=utf-8",
+                    )],
+                    include_str!("../docs/api/llms.txt"),
+                )
+            }),
+        )
+        .route(
+            "/api/docs",
+            get(|| async {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/plain; charset=utf-8",
+                    )],
+                    include_str!("../docs/api/guide.md"),
+                )
+            }),
+        )
+        .route(
+            "/openapi.json",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    include_str!("../docs/api/openapi.json"),
+                )
+            }),
+        )
+        .route(
             "/static/topcoat.js",
             get(|| async {
                 (
@@ -259,6 +300,34 @@ pub async fn run(
                     ),
                 )
             }),
+        )
+        .route(
+            "/api/services",
+            get(crate::api::list_services)
+                .post(crate::api::create_service)
+                .route_layer(middleware::from_fn_with_state(
+                    Arc::clone(&uptime_state),
+                    settings_auth,
+                )),
+        )
+        .route(
+            "/api/services/{id}",
+            get(crate::api::get_service)
+                .patch(crate::api::patch_service)
+                .delete(crate::api::delete_service)
+                .route_layer(middleware::from_fn_with_state(
+                    Arc::clone(&uptime_state),
+                    settings_auth,
+                )),
+        )
+        .route(
+            "/api/settings",
+            get(crate::api::get_settings)
+                .patch(crate::api::patch_settings)
+                .route_layer(middleware::from_fn_with_state(
+                    Arc::clone(&uptime_state),
+                    settings_auth,
+                )),
         )
         .route(
             "/api/config",
@@ -407,11 +476,13 @@ mod tests {
 
     #[tokio::test]
     async fn settings_auth_follows_token_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let token_path = directory.path().join("settings-token");
         let state = Arc::new(UptimeState {
             config: Arc::new(RwLock::new(crate::config::Config::default())),
             history: Arc::new(RwLock::new(HashMap::new())),
             latest_results: RwLock::new(HashMap::new()),
-            config_file_path: PathBuf::new(),
+            config_file_path: directory.path().join("config.json5"),
             shutdown_events: broadcast::channel(1).0,
             updates: broadcast::channel(1).0,
             shutdown_token: CancellationToken::new(),
@@ -430,7 +501,7 @@ mod tests {
             client.post(&url).send().await.unwrap().status(),
             axum::http::StatusCode::UNAUTHORIZED
         );
-        state.config.write().unwrap().settings_token = Some("first".into());
+        std::fs::write(&token_path, "first\n").unwrap();
         assert_eq!(
             client
                 .post(&url)
@@ -451,7 +522,7 @@ mod tests {
                 .status(),
             axum::http::StatusCode::OK
         );
-        state.config.write().unwrap().settings_token = Some("second".into());
+        std::fs::write(&token_path, "second").unwrap();
         assert_eq!(
             client
                 .post(&url)
@@ -471,6 +542,28 @@ mod tests {
                 .unwrap()
                 .status(),
             axum::http::StatusCode::OK
+        );
+        std::fs::write(&token_path, "  \n").unwrap();
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth("second")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+        std::fs::remove_file(&token_path).unwrap();
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth("second")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            axum::http::StatusCode::UNAUTHORIZED
         );
         server.abort();
     }

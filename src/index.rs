@@ -42,7 +42,7 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
         .read()
         .map_err(|_| std::io::Error::other("config lock"))?
         .clone();
-    let show_warning = config.settings_token.as_deref().is_none_or(str::is_empty)
+    let show_warning = crate::settings::settings_token(&state.config_file_path).is_none()
         && std::env::var("IRON_HIDE_SETTINGS_TOKEN_WARNING").as_deref() != Ok("true");
     let mut sites: Vec<Site> = match (inventory.as_ref(), peer) {
         (Some(inventory), Some(peer)) => {

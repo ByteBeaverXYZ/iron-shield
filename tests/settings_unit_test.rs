@@ -311,8 +311,8 @@ async fn test_save_config_invalid_payload() {
     let body_string = String::from_utf8(body_bytes.to_vec())
         .expect("Failed to convert response body to string in save_config_invalid_payload test");
 
-    assert_eq!(parts.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body_string, "Error: Site name cannot be empty");
+    assert_eq!(parts.status, StatusCode::BAD_REQUEST);
+    assert_eq!(body_string, r#"{"error":"Invalid configuration"}"#);
 
     // Verify file content is unchanged (or still initial empty json)
     let file_content = fs::read_to_string(&temp_config_path)

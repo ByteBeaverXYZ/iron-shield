@@ -12,6 +12,22 @@ use std::sync::Arc;
 use tracing::{error, info};
 use url::Url;
 
+/// Read the settings token on each request so file rotation takes effect immediately.
+pub(crate) fn settings_token(config_path: &std::path::Path) -> Option<String> {
+    let path = std::env::var_os("IRON_SETTINGS_TOKEN_FILE").map_or_else(
+        || {
+            config_path
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("settings-token")
+        },
+        std::path::PathBuf::from,
+    );
+    let token = std::fs::read_to_string(path).ok()?;
+    let token = token.trim();
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
 /// Structure to receive configuration updates from the API
 ///
 /// This struct represents the data structure for updating the application configuration
@@ -300,6 +316,13 @@ pub async fn save_config(
     Json(payload): Json<ConfigUpdate>,
 ) -> impl IntoResponse {
     tracing::info!("Saving configuration");
+    if payload.validate().is_err() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"Invalid configuration"})),
+        )
+            .into_response();
+    }
 
     let result = (|| -> Result<()> {
         // Validate the configuration update
@@ -414,7 +437,11 @@ pub async fn save_config(
         }
         Err(e) => {
             error!("Error saving configuration: {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error":"Could not save configuration"})),
+            )
+                .into_response()
         }
     }
 }

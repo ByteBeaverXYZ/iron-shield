@@ -74,6 +74,9 @@ pub mod error;
 /// options including site names, clock formats, and bookmarked sites.
 pub mod config;
 
+/// Agent management API.
+pub mod api;
+
 /// Index page generation module
 ///
 /// Responsible for rendering the main dashboard page. This module combines configuration

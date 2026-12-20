@@ -189,6 +189,7 @@ async fn test_config_update_validate_invalid_site_entry_url() {
 // Helper function to create a test UptimeState
 fn create_test_uptime_state(config_file_path: PathBuf) -> Arc<UptimeState> {
     let config = Config {
+        settings_token: None,
         site_name: "Initial Site".to_string(),
         clock: Clock::Hour24,
         opentelemetry_endpoint: None,
@@ -217,6 +218,7 @@ async fn test_save_config_success() {
         .expect("Failed to write initial config file in test_save_config_success");
 
     let state = create_test_uptime_state(temp_config_path.clone());
+    state.config.write().unwrap().settings_token = Some("keep-this-token".into());
 
     let payload = ConfigUpdate {
         site_name: "Updated Site Name".to_string(),
@@ -258,6 +260,7 @@ async fn test_save_config_success() {
     let file_content = fs::read_to_string(&temp_config_path)
         .expect("Failed to read updated config file in test_save_config_success");
     let saved: Config = json5::from_str(&file_content).unwrap();
+    assert_eq!(saved.settings_token.as_deref(), Some("keep-this-token"));
     assert!(iron_shield::config::valid_site_id(&saved.sites[0].id));
     assert_eq!(saved.sites[0].name, "New Site");
     assert_eq!(

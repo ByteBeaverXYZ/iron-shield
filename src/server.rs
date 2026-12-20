@@ -13,21 +13,64 @@
 use crate::config::{CONFIG_FILE, ConfigWatcher};
 use crate::error::Result;
 use crate::icons::{IconState, icon};
-use crate::index::dashboard;
 use crate::settings::save_config;
 use crate::telemetry::track_site_click;
-use crate::uptime::{UptimeState, start_monitoring, uptime_stream};
+use crate::uptime::{UptimeState, start_monitoring};
 use axum::{
     Router,
+    extract::{Request, State},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use subtle::ConstantTimeEq;
 use tokio::{signal, sync::broadcast};
 use tokio_util::sync::CancellationToken;
 use topcoat::router::tower::TowerService;
 use tracing::info;
+
+async fn settings_auth(
+    State(state): State<Arc<UptimeState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let allowed = state.config.read().ok().is_some_and(|config| {
+        let Some(token) = config
+            .settings_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+        else {
+            return false;
+        };
+        let provided = request
+            .headers()
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "));
+        provided.is_some_and(|value| bool::from(token.as_bytes().ct_eq(value.as_bytes())))
+    });
+    if allowed {
+        next.run(request).await
+    } else {
+        axum::http::StatusCode::UNAUTHORIZED.into_response()
+    }
+}
+
+async fn topcoat_peer(mut request: Request, next: Next) -> Response {
+    if let Some(axum::extract::ConnectInfo(peer)) = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .copied()
+    {
+        request
+            .extensions_mut()
+            .insert(topcoat::router::RemoteAddr(peer));
+    }
+    next.run(request).await
+}
 
 /// Run the web server on the specified port with graceful shutdown capabilities.
 ///
@@ -107,22 +150,27 @@ pub async fn run(
     });
 
     // Inventory is opt-in. Direct identity requires an explicit Nebula interface address.
-    let nebula = match std::env::var("IRON_NEBULA_NETWORK_ID") {
-        Ok(network) if !network.is_empty() => {
-            let token = std::env::var("IRON_NEBULA_API_TOKEN").map_err(|_| {
-                crate::error::IronShieldError::Generic("IRON_NEBULA_API_TOKEN is required".into())
-            })?;
-            let bind = std::env::var("IRON_NEBULA_BIND_IP")
-                .map_err(|_| {
-                    crate::error::IronShieldError::Generic("IRON_NEBULA_BIND_IP is required".into())
-                })?
-                .parse::<std::net::IpAddr>()
-                .map_err(|_| {
+    let nebula = match std::env::var("IRON_NEBULA_API_TOKEN") {
+        Ok(token) if !token.is_empty() => {
+            let network = std::env::var("IRON_NEBULA_NETWORK_ID")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
                     crate::error::IronShieldError::Generic(
-                        "IRON_NEBULA_BIND_IP must be an IP address".into(),
+                        "IRON_NEBULA_NETWORK_ID is required".into(),
                     )
                 })?;
-            if bind.is_unspecified() || bind.is_loopback() || token.is_empty() {
+            let bind = std::env::var("IRON_NEBULA_BIND_IP")
+                .ok()
+                .map(|value| {
+                    value.parse::<std::net::IpAddr>().map_err(|_| {
+                        crate::error::IronShieldError::Generic(
+                            "IRON_NEBULA_BIND_IP must be an IP address".into(),
+                        )
+                    })
+                })
+                .transpose()?;
+            if bind.is_some_and(|bind| bind.is_unspecified() || bind.is_loopback()) {
                 return Err(crate::error::IronShieldError::Generic(
                     "Nebula requires a nonempty token and a specific non-loopback bind IP".into(),
                 ));
@@ -131,13 +179,13 @@ pub async fn run(
         }
         Ok(_) => {
             return Err(crate::error::IronShieldError::Generic(
-                "IRON_NEBULA_NETWORK_ID must not be empty".into(),
+                "IRON_NEBULA_API_TOKEN must not be empty".into(),
             ));
         }
         Err(std::env::VarError::NotPresent) => None,
         Err(_) => {
             return Err(crate::error::IronShieldError::Generic(
-                "IRON_NEBULA_NETWORK_ID is invalid".into(),
+                "IRON_NEBULA_API_TOKEN is invalid".into(),
             ));
         }
     };
@@ -212,21 +260,33 @@ pub async fn run(
                 )
             }),
         )
-        .route("/api/config", post(save_config))
+        .route(
+            "/api/config",
+            post(save_config).route_layer(middleware::from_fn_with_state(
+                Arc::clone(&uptime_state),
+                settings_auth,
+            )),
+        )
         .route("/api/telemetry/click", post(track_site_click))
         .layer(axum::Extension(usage.clone()))
-        .route("/uptime", get(uptime_stream))
-        .fallback_service(TowerService::new(dashboard(Arc::clone(&uptime_state))))
+        .route("/uptime", get(crate::uptime::filtered_uptime_stream))
+        .fallback_service(TowerService::new(crate::index::dashboard_with_inventory(
+            Arc::clone(&uptime_state),
+            nebula.as_ref().map(|_| Arc::clone(&inventory)),
+        )))
         .with_state(uptime_state.clone())
         .merge(icon_routes)
-        .layer(axum::Extension(Arc::clone(&inventory)));
+        .layer(axum::Extension(
+            nebula.as_ref().map(|_| Arc::clone(&inventory)),
+        ))
+        .layer(middleware::from_fn(topcoat_peer));
 
     tracing::debug!("Routes configured");
 
     let addr = std::net::SocketAddr::new(
         nebula.as_ref().map_or(
             std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-            |(_, _, ip)| *ip,
+            |(_, _, ip)| ip.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
         ),
         port,
     )
@@ -339,4 +399,79 @@ async fn shutdown_signal(
         tracing::warn!("Failed to notify clients about shutdown: {err}");
     }
     cancel_token.cancel();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn settings_auth_follows_token_changes() {
+        let state = Arc::new(UptimeState {
+            config: Arc::new(RwLock::new(crate::config::Config::default())),
+            history: Arc::new(RwLock::new(HashMap::new())),
+            latest_results: RwLock::new(HashMap::new()),
+            config_file_path: PathBuf::new(),
+            shutdown_events: broadcast::channel(1).0,
+            updates: broadcast::channel(1).0,
+            shutdown_token: CancellationToken::new(),
+        });
+        let app = Router::new()
+            .route("/api/config", post(|| async { "ok" }))
+            .route_layer(middleware::from_fn_with_state(
+                Arc::clone(&state),
+                settings_auth,
+            ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/config", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        assert_eq!(
+            client.post(&url).send().await.unwrap().status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+        state.config.write().unwrap().settings_token = Some("first".into());
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth("wrong")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth("first")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            axum::http::StatusCode::OK
+        );
+        state.config.write().unwrap().settings_token = Some("second".into());
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth("first")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth("second")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            axum::http::StatusCode::OK
+        );
+        server.abort();
+    }
 }

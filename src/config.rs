@@ -43,6 +43,7 @@ pub fn default_monitor_interval_secs() -> u64 {
 /// use iron_shield::config::Site;
 ///
 /// let config = Config {
+///     settings_token: None,
 ///     site_name: "My Dashboard".to_string(),
 ///     clock: Clock::Hour24,
 ///     opentelemetry_endpoint: None,
@@ -64,6 +65,9 @@ pub fn default_monitor_interval_secs() -> u64 {
 /// ```
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Config {
+    /// Bearer token required for settings updates; omitted or empty disables updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_token: Option<String>,
     /// Name of the site displayed in the page title
     #[serde(default = "default_site_name")]
     pub site_name: String,
@@ -210,6 +214,7 @@ impl Default for Config {
     /// - Sites: An empty vector of sites
     fn default() -> Self {
         Config {
+            settings_token: None,
             site_name: default_site_name(),
             clock: Clock::None,
             opentelemetry_endpoint: None,
@@ -468,7 +473,11 @@ impl ConfigWatcher {
         // Create the config watcher
         let watcher_config = config_rwlock.clone();
         let (tx, rx) = mpsc::unbounded_channel();
-        let config_path_for_watcher = config_path.clone();
+        let config_path_for_watcher = if config_path.is_absolute() {
+            config_path.clone()
+        } else {
+            std::env::current_dir()?.join(config_path)
+        };
 
         let mut watcher =
             recommended_watcher(move |res: std::result::Result<Event, notify::Error>| {
@@ -498,9 +507,12 @@ impl ConfigWatcher {
                 ))
             })?;
 
-        // Add the config file to the watcher
+        // Watching the directory also catches editors replacing the file atomically.
         watcher
-            .watch(config_path, RecursiveMode::NonRecursive)
+            .watch(
+                config_path_for_parent(config_path).as_path(),
+                RecursiveMode::NonRecursive,
+            )
             .map_err(|e| {
                 crate::error::IronShieldError::Generic(format!("Failed to watch config file: {e}"))
             })?;
@@ -513,25 +525,23 @@ impl ConfigWatcher {
             let mut reload_rx = rx;
             let reload_config_path = config_path.clone(); // Clone for reload task
             async move {
-                loop {
-                    if reload_rx.recv().await.is_some() {
-                        match Config::load(&reload_config_path) {
-                            Ok(new_config) => {
-                                let number_of_sites = new_config.sites.len();
-                                info!("Reloading configuration with {number_of_sites} sites");
+                while reload_rx.recv().await.is_some() {
+                    match Config::load(&reload_config_path) {
+                        Ok(new_config) => {
+                            let number_of_sites = new_config.sites.len();
+                            info!("Reloading configuration with {number_of_sites} sites");
 
-                                {
-                                    if let Ok(mut config_guard) = config_inner.write() {
-                                        *config_guard = new_config;
-                                        info!("Configuration updated successfully");
-                                    } else {
-                                        error!("Failed to acquire config write lock");
-                                    }
+                            {
+                                if let Ok(mut config_guard) = config_inner.write() {
+                                    *config_guard = new_config;
+                                    info!("Configuration updated successfully");
+                                } else {
+                                    error!("Failed to acquire config write lock");
                                 }
                             }
-                            Err(e) => {
-                                error!("Failed to reload configuration: {e}");
-                            }
+                        }
+                        Err(e) => {
+                            error!("Failed to reload configuration: {e}");
                         }
                     }
                 }
@@ -582,11 +592,50 @@ impl ConfigWatcher {
     }
 }
 
+fn config_path_for_parent(path: &std::path::Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+    absolute
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;
+
+    #[tokio::test]
+    async fn watcher_reloads_atomic_replacements_and_keeps_last_valid_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json5");
+        std::fs::write(&path, "{site_name: 'Before', settings_token: 'first'}").unwrap();
+        let watcher = ConfigWatcher::new(&path).unwrap();
+        let config = watcher.get_config();
+        let next = dir.path().join("next.json5");
+        std::fs::write(&next, "{site_name: 'After', settings_token: 'second'}").unwrap();
+        std::fs::rename(&next, &path).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if config.read().unwrap().settings_token.as_deref() == Some("second") {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        std::fs::write(&path, "{invalid").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let current = config.read().unwrap();
+        assert_eq!(current.site_name, "After");
+        assert_eq!(current.settings_token.as_deref(), Some("second"));
+    }
 
     #[test]
     fn toml_and_json5_load_equivalent_launcher_configuration() {

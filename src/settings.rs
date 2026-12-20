@@ -318,12 +318,12 @@ pub async fn save_config(
             .as_ref()
             .map(|endpoint| endpoint.trim().to_string());
 
-        let previous_sites = state
+        let previous_config = state
             .config
             .read()
             .map_err(|_| crate::error::IronShieldError::from("config lock"))?
-            .sites
             .clone();
+        let previous_sites = &previous_config.sites;
 
         // Convert SiteUpdate to Site
         let sites: Vec<crate::config::Site> = payload
@@ -368,6 +368,7 @@ pub async fn save_config(
 
         // Create a new configuration based on the payload
         let new_config = Config {
+            settings_token: previous_config.settings_token,
             site_name: payload.site_name,
             clock,
             opentelemetry_endpoint: telemetry_endpoint.clone(),

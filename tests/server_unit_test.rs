@@ -42,6 +42,7 @@ async fn test_server_starts_and_serves_index() {
     // Create a temporary config file
     let mut config_file = NamedTempFile::new().expect("Failed to create temp config file");
     let test_config = Config {
+        settings_token: None,
         site_name: "Test Site".to_string(),
         clock: iron_shield::config::Clock::None,
         opentelemetry_endpoint: None,

@@ -99,7 +99,7 @@ impl Inventory {
     pub fn last_success(&self) -> Option<SystemTime> {
         self.snapshot.read().ok()?.synced.map(|(_, time)| time)
     }
-    fn replace(&self, hosts: Vec<Host>) -> Result<(), &'static str> {
+    pub(crate) fn replace(&self, hosts: Vec<Host>) -> Result<(), &'static str> {
         let mut map = HashMap::new();
         let mut addresses = HashSet::new();
         for host in hosts {
@@ -173,28 +173,27 @@ async fn fetch(
     }
 }
 
-/// Filter configured services for a trusted peer and fresh inventory.
-/// Unknown, blocked, unavailable, or stale identities cannot see any service.
+/// Filter services for a recognized device. Unidentified peers see all services.
 #[must_use]
 pub fn visible_sites<'a>(
     resolution: &Resolution,
     sites: &'a [crate::config::Site],
 ) -> Vec<&'a crate::config::Site> {
     let Resolution::Host(host) = resolution else {
-        return Vec::new();
+        return sites.iter().collect();
     };
     let all = host.tags.iter().any(|tag| tag == "iron:all");
     sites
         .iter()
         .filter(|site| {
-            all || site.access_groups.iter().any(|group| {
-                group == "public"
-                    || (!group.is_empty()
+            all || site.access_groups.is_empty()
+                || site.access_groups.iter().any(|group| {
+                    !group.is_empty()
                         && host
                             .tags
                             .iter()
-                            .any(|tag| tag.strip_prefix("iron:") == Some(group.as_str())))
-            })
+                            .any(|tag| tag.strip_prefix("iron:") == Some(group.as_str()))
+                })
         })
         .collect()
 }
@@ -231,6 +230,51 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn inventory_fetch_follows_pages_and_rejects_repeated_cursors() {
+        use axum::{Json, Router, extract::Query, routing::get};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let repeat = Arc::new(AtomicBool::new(false));
+        let app = Router::new().route(
+            "/v2/hosts",
+            get({
+                let repeat = Arc::clone(&repeat);
+                move |Query(query): Query<HashMap<String, String>>| {
+                    let repeat = Arc::clone(&repeat);
+                    async move {
+                        assert_eq!(query.get("filter.networkID").map(String::as_str), Some("network-test"));
+                        let second = query.contains_key("cursor");
+                        Json(serde_json::json!({
+                            "data": [{"id": if second {"two"} else {"one"}, "name":"host",
+                                "networkID":"network-test", "ipAddresses":[], "tags":[], "isBlocked":false}],
+                            "metadata": {"hasNextPage": !second || repeat.load(Ordering::SeqCst), "nextCursor":"next"}
+                        }))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v2/hosts", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let hosts = fetch(&client, "token", "network-test", &url).await.unwrap();
+        assert_eq!(
+            hosts
+                .iter()
+                .map(|host| host.id.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "two"]
+        );
+        repeat.store(true, Ordering::SeqCst);
+        assert_eq!(
+            fetch(&client, "token", "network-test", &url)
+                .await
+                .unwrap_err(),
+            "repeated inventory cursor"
+        );
+        server.abort();
+    }
     #[test]
     fn resolution_fails_closed_and_excludes_blocked_hosts() {
         let inventory = Inventory::new(Duration::from_secs(60));
@@ -303,12 +347,12 @@ mod tests {
                 .map(|site| site.id.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids("100.64.0.1"), ["public", "family"]);
-        assert_eq!(ids("100.64.0.2"), ["public", "admin"]);
+        assert_eq!(ids("100.64.0.1"), ["family", "private"]);
+        assert_eq!(ids("100.64.0.2"), ["admin", "private"]);
         assert_eq!(ids("100.64.0.3"), ["public", "family", "admin", "private"]);
-        assert_eq!(ids("100.64.0.4"), ["public"]);
-        assert!(ids("100.64.0.5").is_empty());
-        assert!(ids("100.64.0.6").is_empty());
+        assert_eq!(ids("100.64.0.4"), ["private"]);
+        assert_eq!(ids("100.64.0.5"), ["public", "family", "admin", "private"]);
+        assert_eq!(ids("100.64.0.6"), ["public", "family", "admin", "private"]);
         let last_success = inventory.last_success();
         failing.store(true, Ordering::SeqCst);
         assert!(
@@ -317,15 +361,16 @@ mod tests {
                 .is_err()
         );
         assert_eq!(inventory.last_success(), last_success);
-        assert_eq!(ids("100.64.0.1"), ["public", "family"]);
+        assert_eq!(ids("100.64.0.1"), ["family", "private"]);
         let stale = Inventory::new(Duration::ZERO);
         stale.replace(vec![]).unwrap();
-        assert!(
+        assert_eq!(
             visible_sites(
                 &stale.resolve_peer("100.64.0.1:1234".parse().unwrap()),
                 &config.sites
             )
-            .is_empty()
+            .len(),
+            4
         );
         server.abort();
     }

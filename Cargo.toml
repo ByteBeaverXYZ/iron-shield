@@ -20,6 +20,7 @@ reqwest = {version = "0.13.5", features = ["json"]}
 playwright = { version = "0.0.20", optional = true }
 serde = {version = "1.0.143", features = ["derive"]}
 serde_json = "1.0"
+subtle = "2"
 tokio = {version = "1.20.1", features = ["full"]}
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["io"] }

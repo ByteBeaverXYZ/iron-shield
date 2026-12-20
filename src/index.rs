@@ -11,8 +11,16 @@ use topcoat::{
 };
 
 pub fn dashboard(state: Arc<UptimeState>) -> Router {
+    dashboard_with_inventory(state, None)
+}
+
+pub fn dashboard_with_inventory(
+    state: Arc<UptimeState>,
+    inventory: Option<Arc<crate::nebula::Inventory>>,
+) -> Router {
     Router::builder()
         .with(state)
+        .with(inventory)
         .page(home)
         .route(change_theme)
         .layer(RuntimeLayer::new())
@@ -27,12 +35,24 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
         header::HeaderValue::from_static("private, no-store"),
     );
     let state = context::<Arc<UptimeState>>(cx);
+    let inventory = context::<Option<Arc<crate::nebula::Inventory>>>(cx);
+    let peer = topcoat::router::request::remote_addr(cx);
     let config = state
         .config
         .read()
         .map_err(|_| std::io::Error::other("config lock"))?
         .clone();
-    let mut sites = config.sites;
+    let show_warning = config.settings_token.as_deref().is_none_or(str::is_empty)
+        && std::env::var("IRON_HIDE_SETTINGS_TOKEN_WARNING").as_deref() != Ok("true");
+    let mut sites: Vec<Site> = match (inventory.as_ref(), peer) {
+        (Some(inventory), Some(peer)) => {
+            crate::nebula::visible_sites(&inventory.resolve_peer(peer), &config.sites)
+                .into_iter()
+                .cloned()
+                .collect()
+        }
+        _ => config.sites.clone(),
+    };
     sites.sort_by(|a, b| {
         a.section
             .cmp(&b.section)
@@ -49,6 +69,7 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
     }
     let query = topcoat::runtime::signal(cx, || filters.get("q").cloned().unwrap_or_default());
     let card_query = query.clone();
+    let card_tag = active_tag.clone();
     // Native popover handles focus, Escape and outside clicks. HTML access keys require modifiers.
     let shortcut = "if(event.key==='/' && !event.repeat && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.target.closest('input,textarea,select,[contenteditable]')){event.preventDefault();document.getElementById('filters').showPopover();document.getElementById('search').focus()}";
     Ok(view! {
@@ -64,10 +85,18 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
             </head>
             <body onkeydown=(shortcut)>
                 <main id="main-content">
+                    if show_warning { <p role="status">"No settings token is configured, so changes are disabled"</p> }
                     <div id="sites" role="list" aria-label="Monitored sites">
                         (live! {
                             let mut updates = state.updates.subscribe();
                             loop {
+                                let current_sites = state.config.read().map_err(|_| std::io::Error::other("config lock"))?.sites.clone();
+                                let mut sites: Vec<Site> = match (inventory.as_ref(), peer) {
+                                    (Some(inventory), Some(peer)) => crate::nebula::visible_sites(&inventory.resolve_peer(peer), &current_sites).into_iter().cloned().collect(),
+                                    _ => current_sites,
+                                };
+                                sites.sort_by(|a, b| a.section.cmp(&b.section).then_with(|| b.pinned.cmp(&a.pinned)).then_with(|| a.order.cmp(&b.order)));
+                                if !card_tag.is_empty() { sites.retain(|site| site.tags.contains(&card_tag)); }
                                 let snapshot: HashMap<_, _> = snapshot_current_histories(state)
                                     .into_iter().map(|item| (item.site_id.clone(), item)).collect();
                                 let token = emit! {
@@ -81,6 +110,7 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
                                 if !connected(cx) { break Ok(token); }
                                 tokio::select! {
                                     () = state.shutdown_token.cancelled() => break Ok(token),
+                                    () = tokio::time::sleep(Duration::from_secs(1)) => {},
                                     event = updates.recv() => {
                                         if matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                                             break Ok(token);
@@ -312,6 +342,7 @@ mod tests {
     /// Returns a `Config` instance suitable for testing
     fn build_config(site_name: &str, clock: Clock) -> Config {
         Config {
+            settings_token: None,
             site_name: site_name.to_string(),
             clock,
             opentelemetry_endpoint: None,
@@ -394,6 +425,75 @@ mod tests {
         assert!(rendered.contains("site-favicon"));
         assert!(rendered.contains("/static/topcoat.js"));
         assert!(rendered.contains("::topcoat::connect"));
+    }
+
+    #[tokio::test]
+    async fn dashboard_filters_recognized_peers_and_leaves_unknown_peers_unfiltered() {
+        let mut config = build_config("Dashboard", Clock::None);
+        config.sites[0].access_groups = vec!["family".into()];
+        let mut other = config.sites[0].clone();
+        other.id = "private".into();
+        other.url = "https://private.example.com".into();
+        other.access_groups = vec!["admin".into()];
+        config.sites.push(other);
+        let inventory = Arc::new(crate::nebula::Inventory::new(Duration::from_secs(60)));
+        let host: crate::nebula::Host = serde_json::from_str(r#"{"id":"h","name":"host","networkID":"n","ipAddresses":["100.64.0.1"],"tags":["iron:family"],"isBlocked":false}"#).unwrap();
+        inventory.replace(vec![host]).unwrap();
+        let app = dashboard_with_inventory(build_state(config), Some(inventory));
+        for (ip, visible) in [("100.64.0.1:1234", false), ("100.64.0.9:1234", true)] {
+            let request = axum::http::Request::get("/")
+                .extension(topcoat::router::RemoteAddr(ip.parse().unwrap()))
+                .body(topcoat::router::Body::empty())
+                .unwrap();
+            let bytes = app
+                .handle(request)
+                .await
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes();
+            let html = std::str::from_utf8(&bytes).unwrap();
+            assert!(html.contains("https://docs.example.com"));
+            assert_eq!(html.contains("https://private.example.com"), visible);
+        }
+    }
+
+    #[tokio::test]
+    async fn uptime_stream_updates_when_peer_tags_change() {
+        use axum::response::IntoResponse;
+        let mut config = build_config("Dashboard", Clock::None);
+        config.sites[0].access_groups = vec!["family".into()];
+        let state = build_state(config);
+        state
+            .history
+            .write()
+            .unwrap()
+            .insert("Docs".into(), std::collections::VecDeque::new());
+        let inventory = Arc::new(crate::nebula::Inventory::new(Duration::from_secs(60)));
+        let mut host: crate::nebula::Host = serde_json::from_str(r#"{"id":"h","name":"host","networkID":"n","ipAddresses":["100.64.0.1"],"tags":["iron:family"],"isBlocked":false}"#).unwrap();
+        inventory.replace(vec![host.clone()]).unwrap();
+        let stream = crate::uptime::filtered_uptime_stream(
+            axum::extract::State(state),
+            axum::Extension(Some(Arc::clone(&inventory))),
+            Some(axum::Extension(axum::extract::ConnectInfo(
+                "100.64.0.1:1234".parse().unwrap(),
+            ))),
+        )
+        .await;
+        let mut body = stream.into_response().into_body();
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert!(std::str::from_utf8(&first).unwrap().contains("Docs"));
+        host.tags.clear();
+        inventory.replace(vec![host]).unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(2), body.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert!(!std::str::from_utf8(&second).unwrap().contains("Docs"));
     }
 
     #[tokio::test]

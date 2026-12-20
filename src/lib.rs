@@ -83,6 +83,9 @@ pub mod index;
 /// Favicon discovery and serving.
 pub mod icons;
 
+/// Managed Nebula inventory and peer identity.
+pub mod nebula;
+
 /// Server operations module
 ///
 /// Contains the main web server implementation using the Axum framework. This module

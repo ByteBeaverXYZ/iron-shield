@@ -46,6 +46,7 @@ async fn test_server_starts_and_serves_index() {
         clock: iron_shield::config::Clock::None,
         opentelemetry_endpoint: None,
         sites: vec![Site {
+            access_groups: vec![],
             icon_path: None,
             icon_url: None,
             launcher_only: false,

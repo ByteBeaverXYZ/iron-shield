@@ -331,6 +331,10 @@ pub async fn save_config(
             .into_iter()
             .map(|site_update| {
                 Ok(crate::config::Site {
+                    access_groups: previous_sites
+                        .iter()
+                        .find(|site| site.id == site_update.id)
+                        .map_or_else(Vec::new, |site| site.access_groups.clone()),
                     icon_path: previous_sites
                         .iter()
                         .find(|site| site.id == site_update.id)

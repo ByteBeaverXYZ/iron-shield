@@ -106,6 +106,62 @@ pub async fn run(
         shutdown_token: cancel_token.clone(),
     });
 
+    // Inventory is opt-in. Direct identity requires an explicit Nebula interface address.
+    let nebula = match std::env::var("IRON_NEBULA_NETWORK_ID") {
+        Ok(network) if !network.is_empty() => {
+            let token = std::env::var("IRON_NEBULA_API_TOKEN").map_err(|_| {
+                crate::error::IronShieldError::Generic("IRON_NEBULA_API_TOKEN is required".into())
+            })?;
+            let bind = std::env::var("IRON_NEBULA_BIND_IP")
+                .map_err(|_| {
+                    crate::error::IronShieldError::Generic("IRON_NEBULA_BIND_IP is required".into())
+                })?
+                .parse::<std::net::IpAddr>()
+                .map_err(|_| {
+                    crate::error::IronShieldError::Generic(
+                        "IRON_NEBULA_BIND_IP must be an IP address".into(),
+                    )
+                })?;
+            if bind.is_unspecified() || bind.is_loopback() || token.is_empty() {
+                return Err(crate::error::IronShieldError::Generic(
+                    "Nebula requires a nonempty token and a specific non-loopback bind IP".into(),
+                ));
+            }
+            Some((network, token, bind))
+        }
+        Ok(_) => {
+            return Err(crate::error::IronShieldError::Generic(
+                "IRON_NEBULA_NETWORK_ID must not be empty".into(),
+            ));
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => {
+            return Err(crate::error::IronShieldError::Generic(
+                "IRON_NEBULA_NETWORK_ID is invalid".into(),
+            ));
+        }
+    };
+    let freshness = match std::env::var("IRON_NEBULA_FRESHNESS_SECS") {
+        Ok(value) => value
+            .parse::<u64>()
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| {
+                crate::error::IronShieldError::Generic(
+                    "IRON_NEBULA_FRESHNESS_SECS must be a positive integer".into(),
+                )
+            })?,
+        Err(std::env::VarError::NotPresent) => 900,
+        Err(_) => {
+            return Err(crate::error::IronShieldError::Generic(
+                "IRON_NEBULA_FRESHNESS_SECS is invalid".into(),
+            ));
+        }
+    };
+    let inventory = Arc::new(crate::nebula::Inventory::new(
+        std::time::Duration::from_secs(freshness),
+    ));
+
     let icon_routes = Router::new()
         .route("/icons/{site_id}", get(icon))
         .with_state(Arc::new(IconState::new(Arc::clone(&uptime_state.config))));
@@ -162,11 +218,19 @@ pub async fn run(
         .route("/uptime", get(uptime_stream))
         .fallback_service(TowerService::new(dashboard(Arc::clone(&uptime_state))))
         .with_state(uptime_state.clone())
-        .merge(icon_routes);
+        .merge(icon_routes)
+        .layer(axum::Extension(Arc::clone(&inventory)));
 
     tracing::debug!("Routes configured");
 
-    let addr = format!("0.0.0.0:{port}");
+    let addr = std::net::SocketAddr::new(
+        nebula.as_ref().map_or(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            |(_, _, ip)| *ip,
+        ),
+        port,
+    )
+    .to_string();
     let address = addr.parse::<std::net::SocketAddr>().map_err(|e| {
         crate::error::IronShieldError::Generic(format!("Failed to parse address: {e}"))
     })?;
@@ -180,17 +244,32 @@ pub async fn run(
     let listener = tokio::net::TcpListener::bind(address).await.map_err(|e| {
         crate::error::IronShieldError::Generic(format!("Failed to bind to address: {e}"))
     })?;
+    let inventory_worker = nebula.map(|(network, token, _)| {
+        crate::nebula::start(
+            inventory,
+            token,
+            network,
+            std::time::Duration::from_secs(300),
+            cancel_token.clone(),
+        )
+    });
     let metrics = crate::telemetry::start_uptime_metrics(&uptime_state);
     let monitor = start_monitoring(&uptime_state);
     let shutdown = cancel_token.clone();
-    let result = axum::serve(listener, app.into_make_service())
-        .with_graceful_shutdown(async move {
-            cancel_token.cancelled().await;
-        })
-        .await;
+    let result = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        cancel_token.cancelled().await;
+    })
+    .await;
     shutdown.cancel();
     let _ = monitor.await;
     let _ = metrics.await;
+    if let Some(worker) = inventory_worker {
+        let _ = worker.await;
+    }
     if let Some(provider) = usage.0 {
         let _ = tokio::task::spawn_blocking(move || provider.shutdown()).await;
     }

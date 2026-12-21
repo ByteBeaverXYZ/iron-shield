@@ -487,6 +487,17 @@
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.dashboard-credit { display: inline-flex; align-items: center; gap: .3rem; color: var(--color-text-secondary); }
+.dashboard-credit a { display: inline-flex; color: inherit; }
+.bytebeaver-wordmark {
+    display: inline-block;
+    width: 5.5rem;
+    aspect-ratio: 177.3 / 40;
+    background-color: currentColor;
+    mask: url('/static/bytebeaver-wordmark.svg') center / contain no-repeat;
 }
 
 #sites h2 { grid-column: 1 / -1; }

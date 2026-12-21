@@ -111,6 +111,7 @@ async fn home(cx: &Cx) -> Result<impl View> {
                                 </button>
                             }
                         </form>
+                        <span class="dashboard-credit">"Created by " <a href="https://bytebeaver.xyz" aria-label="ByteBeaver"><span class="bytebeaver-wordmark" aria-hidden="true"></span></a></span>
                         <span class="dashboard-version">"v" (env!("CARGO_PKG_VERSION")) " · " <a href="https://github.com/gavdaly/iron-shield">"GitHub"</a></span>
                     </footer>
                 </main>

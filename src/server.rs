@@ -290,6 +290,15 @@ pub async fn run(
             }),
         )
         .route(
+            "/static/bytebeaver-wordmark.svg",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
+                    include_str!("../frontend/src/bytebeaver-wordmark.svg"),
+                )
+            }),
+        )
+        .route(
             "/static/main.css",
             get(|| async {
                 (

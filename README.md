@@ -136,7 +136,7 @@ are not needed.
 - [Build and deployment](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.01%20Build%20and%20run%20the%20dashboard.md)
 - [Deployment checklist](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.02%20Prepare%20a%20deployment.md)
 - [Management API](docs/api/guide.md)
-- [Release roadmap and remaining verification](docs/20-29%20Maintain%20Iron%20Shield/23%20Planning/23.01%20Plan%20the%20next%20release.md)
+- [Archived release roadmap](docs/90-99%20Archive/93%20Archived%20planning/93.02%20Release%20roadmap.md)
 - [Terminology](CONTEXT.md)
 
 ## Monitoring results

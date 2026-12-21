@@ -6,24 +6,22 @@ or household a fast start page for internal and external services, with the
 most recent availability visible at a glance. It is not intended as an
 enterprise monitoring or incident-response platform.
 
-This branch benchmarks a Topcoat dashboard on the existing Axum server.
+The dashboard uses Topcoat on the Axum server.
 Cargo embeds the CSS, favicon and Topcoat browser runtime in the binary.
-The only custom JavaScript is an inline shortcut that opens and focuses search
-when you press `/`. There is no frontend build step. Live updates require
+There is no frontend build step. Live updates require
 JavaScript enabled in the browser and WebSocket upgrades through the proxy.
 See [why we chose Topcoat](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.05%20ADR%200005%20-%20Build%20a%20live%20dashboard%20with%20Topcoat.md) and the
 [benchmark results](docs/20-29%20Maintain%20Iron%20Shield/22%20Performance/22.01%20Compare%20dashboard%20costs.md) for measurements and limits.
 
-Iron Shield watches the JSON5 configuration file for changes while it runs.
+Iron Shield watches its JSON5 or TOML configuration for changes while it runs.
 
 ## What it does today
 
-- Displays configured service links, grouped by section and searchable by name, alias or tag.
+- Displays configured service links, grouped by section.
 - Probes enabled services and retains a short in-memory uptime history.
-- Pushes availability to the dashboard over WebSockets and keeps `/uptime` available for SSE clients.
-- Offers Search & filter at bottom left and a Dark, System or Light switch at bottom right. The browser remembers the theme in a cookie.
-- Provides an icon endpoint and best-effort OpenTelemetry uptime metrics and
-  usage-event export.
+- Pushes availability to the dashboard over WebSockets and keeps `/api/v1/uptime` available for SSE clients.
+- Offers a Dark, System or Light theme switch. The browser remembers the theme in a cookie.
+- Serves service icons through an ID-based endpoint with local overrides and bounded background caching, and provides best-effort OpenTelemetry metrics and usage-event export.
 - Runs as a local process or a container on port `3000` by default.
 
 ## Quick start
@@ -61,27 +59,28 @@ Do not commit `config.json5`; it may contain internal service URLs.
 - `icon_path` — optional local PNG, JPEG, GIF, WebP or ICO file; overrides discovery.
 - `icon_url` — optional HTTP(S) icon URL on the same origin as `url`, tried before `/favicon.ico`. DNS names resolve only to public IPv4 destinations. Explicitly configured IP literals may use private addresses, except link-local and other non-unicast addresses; redirects are rejected.
 - `launcher_only` — set to `true` for a link without monitoring or a status badge.
-- `section`, `pinned`, `order`, `short_label`, and `aliases` — optional launcher grouping, ordering, display, and search settings. Pinned entries appear first within each section; lower `order` values appear first.
-- `category` and `tags` — optional grouping and filtering metadata.
+- `section`, `pinned`, `order`, `short_label`, and `aliases` — optional launcher grouping, ordering, and display settings; aliases are retained as metadata. Pinned entries appear first within each section; lower `order` values appear first.
+- `category` and `tags` — optional grouping and display metadata.
 - `monitor_interval_secs` — how often to check the service; the default is
   900 seconds (15 minutes) and the minimum is 11 seconds. Checks time out after
   10 seconds. Existing values below 11 seconds are clamped to 11 seconds by
   the monitor; update them in the configuration before saving settings.
 - `disabled` — skips uptime monitoring while retaining the launcher link.
 
-The dashboard watches its configuration file for changes. To save changes through
-`POST /api/config`, mount the configuration file with write access.
+The dashboard watches its configuration file for changes. To save configuration
+through the management API in a container, mount a writable directory containing
+the configuration. The settings and services endpoints use atomic replacement,
+which requires write access to the parent directory and cannot replace a file
+mounted directly as a bind mount.
 
 Configuration can also be supplied as TOML by passing a `.toml` file as the
 second command-line argument. The configuration API saves in the original format.
 
-Icon lookups run in the background and return the bundled shield until complete. Set
+Icon lookups run in the background and return a globe until complete or if no icon is found. Set
 `IRON_SHIELD_ICON_CACHE_DIR` to a writable directory to persist successful lookups and
 misses for 24 hours. Both the in-memory and persistent caches hold at most 128 entries; use a dedicated cache directory.
 
-The footer shows the package version and build revision. For Docker builds, pass
-`--build-arg IRON_SHIELD_GIT_SHA=$(git rev-parse --short=12 HEAD)` to include the
-revision; builds without Git metadata or this argument show `unknown`.
+The footer shows the package version and a link to the project.
 
 ## OpenTelemetry
 
@@ -120,21 +119,25 @@ For container development:
 
 ```sh
 docker build -t iron-shield .
+mkdir -p iron-shield-data
+cp config.example.json5 iron-shield-data/config.json5
 docker run --rm -p 3000:3000 \
-  -v "$PWD/config.json5:/app/config.json5" \
-  iron-shield
+  -v "$PWD/iron-shield-data:/app/data" \
+  iron-shield ./iron_shield 3000 /app/data/config.json5
 ```
+
+Place a `settings-token` file in `iron-shield-data` to enable management, and
+protect that directory and its contents. Use a read-only mount if API writes
+are not needed.
 
 ## Project docs
 
 - [00.00 JDex — find a guide by task](docs/00%20System%20Management/00%20JDex/00.00%20JDex.md)
-- [11.01 Build and run the dashboard](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.01%20Build%20and%20run%20the%20dashboard.md)
-- [11.02 Prepare a deployment](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.02%20Prepare%20a%20deployment.md)
-- [21.05 Understand the Topcoat decision](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.05%20ADR%200005%20-%20Build%20a%20live%20dashboard%20with%20Topcoat.md)
-- [22.01 Compare dashboard costs](docs/20-29%20Maintain%20Iron%20Shield/22%20Performance/22.01%20Compare%20dashboard%20costs.md)
-- [23.01 Plan the next release](docs/20-29%20Maintain%20Iron%20Shield/23%20Planning/23.01%20Plan%20the%20next%20release.md)
-- [Current terminology](CONTEXT.md)
-- [Near-term work](TODO.md)
+- [Build and deployment](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.01%20Build%20and%20run%20the%20dashboard.md)
+- [Deployment checklist](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.02%20Prepare%20a%20deployment.md)
+- [Management API](docs/api/guide.md)
+- [Archived release roadmap](docs/90-99%20Archive/93%20Archived%20planning/93.02%20Release%20roadmap.md)
+- [Terminology](CONTEXT.md)
 
 ## Monitoring results
 
@@ -145,14 +148,6 @@ Failures are classified as timeout, connection, HTTP status, or other, without
 storing raw error messages. Each sample records its completion time. In-memory
 history retains at most 50 entries and seven days; it resets when the server
 restarts. Uptime percentages use retained completed checks only.
-
-## Direction
-
-Iron Shield deliberately keeps monitoring state in memory and delegates
-long-term observability retention to an OpenTelemetry Collector. The planned
-work adds bounded monitoring, TOML parity, safer favicon handling, and optional
-Managed Nebula tag-based visibility. See the implementation roadmap for phase
-acceptance criteria and release gates.
 
 ## Security notes
 
@@ -166,4 +161,4 @@ See [Configure visibility and settings](docs/10-19%20Run%20Iron%20Shield/11%20Bu
 for environment variables, group matching, unidentified callers, token setup,
 and configuration reload behavior.
 
-Discover the management API at `/llms.txt`, `/api/docs`, and `/openapi.json`.
+Discover the management API at `/llms.txt`, `/api/v1/docs`, and `/api/v1/openapi.json`.

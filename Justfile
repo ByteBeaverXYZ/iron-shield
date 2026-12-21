@@ -28,7 +28,8 @@ fmt:
     cargo fmt
 
 clippy:
-    cargo clippy --all-targets --all-features -- -W clippy::all -W clippy::pedantic
+    # The browser driver is needed at test runtime, not when linting.
+    cargo clippy --all-targets --all-features --features playwright/only-for-docs-rs -- -W clippy::all -W clippy::pedantic
 
 # Lint the shipped application without provisioning the optional browser test driver.
 clippy-fast:

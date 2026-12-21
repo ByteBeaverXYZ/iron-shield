@@ -30,18 +30,7 @@ use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
-mod api;
-mod config;
-mod error;
-mod icons;
-mod index;
-mod nebula;
-mod server;
-mod settings;
-mod telemetry;
-mod uptime;
-
-use crate::error::IronShieldError;
+use iron_shield::{error::IronShieldError, server};
 
 /// Main entry point for the Iron Shield application
 ///

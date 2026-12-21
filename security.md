@@ -60,10 +60,11 @@ or dependency vulnerabilities that are exploitable through Iron Shield.
 
 ## Deployment assumptions and hardening
 
-Iron Shield currently listens on `0.0.0.0` and does not provide built-in user
-authentication or authorization. In particular, the dashboard settings editor
-can write its mounted configuration file. Treat anyone who can reach the
-dashboard as a trusted operator.
+Iron Shield listens on `0.0.0.0` by default, unless an explicit Nebula bind
+address is configured. Management endpoints require a bearer token from a
+separate file; a missing or empty token disables management. The dashboard and
+some other endpoints are public, and visibility groups are presentation filters,
+not authorization. Treat anyone who can reach the dashboard as a trusted viewer.
 
 Before deploying:
 
@@ -72,9 +73,9 @@ Before deploying:
 - if remote access is required, place it behind a properly configured
   authentication-aware reverse proxy, VPN, or private overlay, and restrict
   access with network policy;
-- mount the configuration file read-only unless operators need to use the
-  settings editor; use the narrowest writable mount possible when editing is
-  enabled;
+- mount the configuration read-only unless management writes are needed. For
+  writes, use a protected writable directory containing the configuration and
+  token, because settings and service updates replace the configuration file;
 - store credentials, API tokens, and sensitive endpoints in a secret manager
   or protected runtime environment, never in committed JSON5/TOML files;
 - review `url` and `probe_url` entries before applying configuration changes:

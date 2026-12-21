@@ -28,7 +28,7 @@ pub fn dashboard_with_inventory(
 }
 
 #[page("/")]
-async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl View> {
+async fn home(cx: &Cx) -> Result<impl View> {
     let theme = selected_theme(cx);
     response_headers(cx).append(
         header::CACHE_CONTROL,
@@ -44,34 +44,6 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
         .clone();
     let show_warning = crate::settings::settings_token(&state.config_file_path).is_none()
         && std::env::var("IRON_HIDE_SETTINGS_TOKEN_WARNING").as_deref() != Ok("true");
-    let mut sites: Vec<Site> = match (inventory.as_ref(), peer) {
-        (Some(inventory), Some(peer)) => {
-            crate::nebula::visible_sites(&inventory.resolve_peer(peer), &config.sites)
-                .into_iter()
-                .cloned()
-                .collect()
-        }
-        _ => config.sites.clone(),
-    };
-    sites.sort_by(|a, b| {
-        a.section
-            .cmp(&b.section)
-            .then_with(|| b.pinned.cmp(&a.pinned))
-            .then_with(|| a.order.cmp(&b.order))
-    });
-    let tags: std::collections::BTreeSet<_> = sites
-        .iter()
-        .flat_map(|site| site.tags.iter().cloned())
-        .collect();
-    let active_tag = filters.get("tag").cloned().unwrap_or_default();
-    if !active_tag.is_empty() {
-        sites.retain(|site| site.tags.contains(&active_tag));
-    }
-    let query = topcoat::runtime::signal(cx, || filters.get("q").cloned().unwrap_or_default());
-    let card_query = query.clone();
-    let card_tag = active_tag.clone();
-    // Native popover handles focus, Escape and outside clicks. HTML access keys require modifiers.
-    let shortcut = "if(event.key==='/' && !event.repeat && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.target.closest('input,textarea,select,[contenteditable]')){event.preventDefault();document.getElementById('filters').showPopover();document.getElementById('search').focus()}";
     Ok(view! {
         <!DOCTYPE html>
         <html lang="en" data-theme=(theme)>
@@ -83,7 +55,7 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
                 <script type="module" src="/static/topcoat.js" data-topcoat-usize-bits=(usize::BITS)></script>
                 <title>(config.site_name)</title>
             </head>
-            <body onkeydown=(shortcut)>
+            <body>
                 <main id="main-content">
                     if show_warning { <p role="status">"No settings token is configured, so changes are disabled"</p> }
                     <div id="sites" role="list" aria-label="Monitored sites">
@@ -96,7 +68,6 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
                                     _ => current_sites,
                                 };
                                 sites.sort_by(|a, b| a.section.cmp(&b.section).then_with(|| b.pinned.cmp(&a.pinned)).then_with(|| a.order.cmp(&b.order)));
-                                if !card_tag.is_empty() { sites.retain(|site| site.tags.contains(&card_tag)); }
                                 let snapshot: HashMap<_, _> = snapshot_current_histories(state)
                                     .into_iter().map(|item| (item.site_id.clone(), item)).collect();
                                 let token = emit! {
@@ -104,7 +75,7 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
                                         if !site.section.is_empty() && (i == 0 || sites[i-1].section != site.section) {
                                             <h2>(site.section.as_str())</h2>
                                         }
-                                        site_card(site: site, info: snapshot.get(&site.id), query: &card_query)
+                                        site_card(site: site, info: snapshot.get(&site.id))
                                     }
                                 }?;
                                 if !connected(cx) { break Ok(token); }
@@ -124,18 +95,8 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
                             }
                         })
                     </div>
-                    <p class="empty-search" role="status">"No matching services. " <a href="/">"Clear filters"</a></p>
                     <footer class="dashboard-footer" aria-label="Dashboard controls">
-                        <button class="footer-action" type="button" popovertarget="filters" aria-keyshortcuts="/">
-                            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
-                                <path d="M4 6h16M7 12h10m-7 6h4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"></path>
-                            </svg>
-                            "Search & filter"
-                            <kbd aria-hidden="true">"/"</kbd>
-                        </button>
                         <form method="post" action="/theme" class="theme-switch" aria-label="Color theme">
-                            <input type="hidden" name="q" :value=$(query.get())>
-                            <input type="hidden" name="tag" value=(active_tag.as_str())>
                             for (mode, name, path) in [
                                 ("dark","Dark","M20.5 14a9 9 0 0 1-10.5-10.5A9 9 0 1 0 20.5 14Z"),
                                 ("system","System","M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v4m-4 0h8"),
@@ -150,31 +111,9 @@ async fn home(cx: &Cx, filters: Form<HashMap<String, String>>) -> Result<impl Vi
                                 </button>
                             }
                         </form>
-                        <span class="dashboard-version">"v" (env!("CARGO_PKG_VERSION")) " · " <a href="https://github.com/gavdaly/iron-shield">"GitHub"</a> " · " (env!("IRON_SHIELD_REVISION"))</span>
+                        <span class="dashboard-credit">"Created by " <a href="https://bytebeaver.xyz" aria-label="ByteBeaver"><span class="bytebeaver-wordmark" aria-hidden="true"></span></a></span>
+                        <span class="dashboard-version">"v" (env!("CARGO_PKG_VERSION")) " · " <a href="https://github.com/gavdaly/iron-shield">"GitHub"</a></span>
                     </footer>
-                    <section id="filters" popover="auto" aria-label="Search and filter">
-                        <form action="/" method="get" role="search">
-                            <div class="filter-heading">
-                                <label for="search">"Search & filter"</label>
-                                <button type="button" popovertarget="filters" popovertargetaction="hide" aria-label="Close search">"×"</button>
-                            </div>
-                            <input id="search" type="search" name="q" placeholder="Search services and tags" autocomplete="off" autofocus=(true)
-                                :value=$(query.get()) @input=$(|e: topcoat::runtime::Event| query.set(e.target.value))>
-                            if !tags.is_empty() {
-                                <label for="tag">"Tag"</label>
-                                <select name="tag" id="tag">
-                                    <option value="">"All tags"</option>
-                                    for tag in &tags {
-                                        <option value=(tag.as_str()) selected=(tag.as_str()==active_tag)>(tag.as_str())</option>
-                                    }
-                                </select>
-                            }
-                            <div class="filter-actions">
-                                <a href="/">"Clear filters"</a>
-                                <button class="primary" type="submit">"Apply"</button>
-                            </div>
-                        </form>
-                    </section>
                 </main>
             </body>
         </html>
@@ -193,22 +132,9 @@ fn label(status: UptimeStatus) -> &'static str {
 }
 
 #[component]
-async fn site_card(
-    cx: &Cx,
-    site: &Site,
-    info: Option<&UptimeHistory>,
-    query: &topcoat::runtime::Signal<String>,
-) -> Result<impl View> {
+async fn site_card(cx: &Cx, site: &Site, info: Option<&UptimeHistory>) -> Result<impl View> {
     let status = info.map_or(UptimeStatus::Unknown, |v| v.status);
     let slug = format!("{status:?}").to_lowercase();
-    let search = format!(
-        "{} {} {} {}",
-        site.name,
-        site.short_label.as_deref().unwrap_or_default(),
-        site.aliases.join(" "),
-        site.tags.join(" ")
-    );
-    let search = format!("{search} {}", search.to_lowercase());
     let icon = format!("/icons/{}", site.id);
     let history = info.map_or(&[][..], |v| v.history.as_slice());
     let average = history
@@ -226,8 +152,7 @@ async fn site_card(
             |v| format!("{:.1}%", v.uptime_percentage),
         );
     Ok(view! {
-        <div class="site-card" role="listitem" data-site-id=(site.id.as_str()) data-status=(slug.as_str())
-             :hidden=$(!search.contains(query.get().trim()))>
+        <div class="site-card" role="listitem" data-site-id=(site.id.as_str()) data-status=(slug.as_str())>
             <a class="site-name" href=(site.url.as_str())>
                 <span class="site-icon"><img class="site-favicon" src=(icon) alt=""></span>
                 <span class="site-name-label">(site.short_label.as_deref().unwrap_or(&site.name))</span>
@@ -294,26 +219,14 @@ async fn change_theme(
     cx: &Cx,
     fields: Form<HashMap<String, String>>,
 ) -> Result<topcoat::router::error::SeeOther> {
-    let mode = match fields.get("theme").map(String::as_str) {
-        Some(mode @ ("dark" | "system" | "light")) => mode,
-        _ => return Err(topcoat::router::error::bad_request("Unknown theme").into()),
+    let Some(mode @ ("dark" | "system" | "light")) = fields.get("theme").map(String::as_str) else {
+        return Err(topcoat::router::error::bad_request("Unknown theme").into());
     };
     response_headers(cx).append(
         header::SET_COOKIE,
         format!("iron_theme={mode}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax").parse()?,
     );
-    let mut params = url::form_urlencoded::Serializer::new(String::new());
-    for key in ["q", "tag"] {
-        if let Some(value) = fields.get(key).filter(|v| !v.is_empty()) {
-            params.append_pair(key, value);
-        }
-    }
-    let query = params.finish();
-    Ok(topcoat::router::error::see_other(if query.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/?{query}")
-    }))
+    Ok(topcoat::router::error::see_other("/"))
 }
 
 #[cfg(test)]
@@ -513,13 +426,12 @@ mod tests {
         config.sites[0].aliases = vec!["manual".into()];
         let html = render(config).await;
         assert!(html.contains("https://docs.example.com"));
-        assert!(html.contains("manual"));
         assert!(html.contains("<h2>Work</h2>"));
         assert!(!html.contains("uptime-history"));
     }
 
     #[tokio::test]
-    async fn theme_is_saved_for_this_browser_and_keeps_filters() {
+    async fn theme_is_saved_for_this_browser() {
         use topcoat::router::Body;
         let app = dashboard(build_state(build_config("Dashboard")));
         let request = axum::http::Request::post("/theme")
@@ -528,7 +440,7 @@ mod tests {
             .unwrap();
         let response = app.handle(request).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(response.headers()["location"], "/?q=docs&tag=work");
+        assert_eq!(response.headers()["location"], "/");
         assert!(
             response.headers()["set-cookie"]
                 .to_str()
@@ -549,7 +461,7 @@ mod tests {
             .to_bytes();
         let html = std::str::from_utf8(&body).unwrap();
         assert!(html.contains(r#"data-theme="system""#));
-        assert!(html.contains(r#"popovertarget="filters""#));
+        assert!(!html.contains(r#"popovertarget="filters""#));
         assert!(!html.contains("/settings"));
     }
 }

@@ -2,6 +2,11 @@
 .git
 .gitignore
 
+# Local configuration and management credentials
+config.json5
+settings-token
+iron-shield-data
+
 # Ignore build artifacts
 target
 frontend/dist

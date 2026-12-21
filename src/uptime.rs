@@ -295,7 +295,42 @@ pub fn snapshot_current_histories(state: &UptimeState) -> Vec<UptimeHistory> {
 
 /// Start the server's monitoring service, independent of connected clients.
 #[allow(clippy::too_many_lines)]
+#[derive(Default)]
+pub struct ManualChecks {
+    pub pending: std::sync::Mutex<std::collections::HashSet<String>>,
+    pub active: std::sync::Mutex<std::collections::HashSet<String>>,
+    pub running: std::sync::atomic::AtomicBool,
+}
+
+struct RunningGuard(Arc<ManualChecks>);
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        let active = self.0.active.lock();
+        let pending = self.0.pending.lock();
+        self.0
+            .running
+            .store(false, std::sync::atomic::Ordering::Release);
+        if let Ok(mut active) = active {
+            active.clear();
+        }
+        if let Ok(mut pending) = pending {
+            pending.clear();
+        }
+    }
+}
+
 pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()> {
+    start_monitoring_with_requests(state, Arc::new(ManualChecks::default()))
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn start_monitoring_with_requests(
+    state: &Arc<UptimeState>,
+    requests: Arc<ManualChecks>,
+) -> tokio::task::JoinHandle<()> {
+    requests
+        .running
+        .store(true, std::sync::atomic::Ordering::Release);
     // Clone the config and history for use in the stream
     let config = state.config.clone();
     let history_map = state.history.clone();
@@ -336,7 +371,9 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
 
     // Spawn a task to periodically check sites and send updates
     let shutdown_token_for_task = shutdown_token.clone();
+    let guard = RunningGuard(Arc::clone(&requests));
     tokio::spawn(async move {
+        let _guard = guard;
         info!("Starting uptime monitoring service");
 
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
@@ -359,7 +396,8 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
                             err.id()
                         }
                     };
-                    in_flight.remove(&id);
+                    if let Some(site) = in_flight.remove(&id)
+                        && let Ok(mut active) = requests.active.lock() { active.remove(&site); }
                     continue;
                 }
                 _ = ticker.tick() => {}
@@ -377,16 +415,14 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
                 let _ = tx.send(changed);
             }
             let now = Instant::now();
-
-            let sites_snapshot = {
-                match config.read() {
-                    Ok(guard) => guard.sites.clone(),
-                    Err(e) => {
-                        error!("Failed to acquire config read lock: {e}");
-                        continue;
-                    }
+            let config_guard = match config.read() {
+                Ok(guard) => guard,
+                Err(e) => {
+                    error!("Failed to acquire config read lock: {e}");
+                    continue;
                 }
             };
+            let sites_snapshot = config_guard.sites.clone();
 
             last_check_times
                 .retain(|site_name, _| sites_snapshot.iter().any(|site| site.id == *site_name));
@@ -434,6 +470,12 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
             }
 
             let mut sites_due = Vec::new();
+            let (Ok(mut active), Ok(mut pending)) =
+                (requests.active.lock(), requests.pending.lock())
+            else {
+                continue;
+            };
+            let requested = std::mem::take(&mut *pending);
             for site in &sites_snapshot {
                 if site.launcher_only
                     || site.disabled
@@ -447,20 +489,25 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
                     .max(crate::config::MIN_MONITOR_INTERVAL_SECS);
                 let required_interval = Duration::from_secs(interval_secs);
 
-                let should_check = match last_check_times.get(&site.id) {
-                    Some((target, last_time)) => {
-                        target != site.probe_target()
-                            || now.duration_since(*last_time) >= required_interval
-                    }
-                    None => true,
-                };
+                let should_check = requested.contains(&site.id)
+                    || match last_check_times.get(&site.id) {
+                        Some((target, last_time)) => {
+                            target != site.probe_target()
+                                || now.duration_since(*last_time) >= required_interval
+                        }
+                        None => true,
+                    };
 
                 if should_check {
+                    active.insert(site.id.clone());
                     last_check_times
                         .insert(site.id.clone(), (site.probe_target().to_string(), now));
                     sites_due.push(site.clone());
                 }
             }
+            drop(pending);
+            drop(active);
+            drop(config_guard);
 
             if sites_due.is_empty() {
                 continue;
@@ -591,6 +638,7 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
 }
 
 /// Subscribe to monitoring updates, beginning with the current snapshot.
+#[allow(clippy::unused_async)] // Kept async for compatibility with existing callers.
 pub async fn uptime_stream(
     State(state): State<Arc<UptimeState>>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<axum::response::sse::Event, Infallible>>> {
@@ -669,7 +717,7 @@ pub async fn filtered_uptime_stream(
             .config
             .read()
             .ok()
-            .map(|config| match (&inventory, peer) {
+            .map_or_default(|config| match (&inventory, peer) {
                 (Some(inventory), Some(peer)) => {
                     crate::nebula::visible_sites(&inventory.resolve_peer(peer), &config.sites)
                         .into_iter()
@@ -677,8 +725,7 @@ pub async fn filtered_uptime_stream(
                         .collect::<std::collections::HashSet<_>>()
                 }
                 _ => config.sites.iter().map(|site| site.id.clone()).collect(),
-            })
-            .unwrap_or_default();
+            });
         let snapshot: Vec<_> = snapshot_current_histories(&state)
             .into_iter()
             .filter(|item| allowed.contains(&item.site_id))
@@ -990,7 +1037,7 @@ mod tests {
             VecDeque::from([entry(now - MAX_HISTORY_AGE_SECS - 1)]),
         );
         let snapshot = snapshot_current_histories(&state);
-        assert!(snapshot[0].history.is_empty());
+        assert_eq!(snapshot[0].history.len(), 0);
         assert_eq!(snapshot[0].status, UptimeStatus::Stale);
         assert_eq!(
             snapshot_current_histories(&state)[0].status,
@@ -999,6 +1046,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn monitoring_continues_without_clients_and_clients_do_not_start_probes() {
         use axum::response::IntoResponse;
         use axum::{Router, routing::get};
@@ -1071,7 +1119,8 @@ mod tests {
             launcher.launcher_only = true;
             config.sites.push(launcher);
         }
-        let monitor = start_monitoring(&state);
+        let requests = Arc::new(ManualChecks::default());
+        let monitor = start_monitoring_with_requests(&state, Arc::clone(&requests));
         tokio::time::timeout(Duration::from_secs(3), async {
             while count.load(Ordering::SeqCst) < 1
                 || snapshot_current_histories(&state)[0].status != UptimeStatus::Up
@@ -1114,6 +1163,15 @@ mod tests {
         drop((body, second));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(count.load(Ordering::SeqCst), 1);
+        requests.pending.lock().unwrap().insert("local".into());
+        requests.pending.lock().unwrap().insert("local".into());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while count.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         assert!(
             snapshot_current_histories(&state)
                 .iter()
@@ -1148,7 +1206,7 @@ mod tests {
                 uptime_percentage: 0.0,
             });
         tokio::time::timeout(Duration::from_secs(13), async {
-            while count.load(Ordering::SeqCst) < 2 {
+            while count.load(Ordering::SeqCst) < 3 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -1161,6 +1219,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn probe_targets_fallback_and_paused_services_are_respected() {
         use axum::{Router, extract::Path, routing::get};
         use tokio::sync::{Semaphore, mpsc};
@@ -1305,6 +1364,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn scheduling_limits_concurrency_and_finishes_queued_sites() {
         use axum::{Router, extract::Path, routing::get};
         use std::sync::atomic::{AtomicUsize, Ordering};

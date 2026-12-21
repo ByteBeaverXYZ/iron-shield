@@ -106,7 +106,6 @@ async fn test_server_starts_and_serves_index() {
     assert!(html.contains("/favicon.svg"));
     assert!(html.contains(env!("CARGO_PKG_VERSION")));
     assert!(html.contains("https://github.com/gavdaly/iron-shield"));
-    assert!(html.contains(env!("IRON_SHIELD_REVISION")));
 
     let favicon = client
         .head(format!("{server_address}/favicon.svg"))

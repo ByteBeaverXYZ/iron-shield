@@ -287,7 +287,14 @@ async fn test_save_config_invalid_payload() {
         .expect("Failed to convert response body to string in save_config_invalid_payload test");
 
     assert_eq!(parts.status, StatusCode::BAD_REQUEST);
-    assert_eq!(body_string, r#"{"error":"Invalid configuration"}"#);
+    let body: serde_json::Value = serde_json::from_str(&body_string).unwrap();
+    assert_eq!(body["error"], "Invalid configuration");
+    assert!(
+        body["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Site name")
+    );
 
     // Verify file content is unchanged (or still initial empty json)
     let file_content = fs::read_to_string(&temp_config_path)

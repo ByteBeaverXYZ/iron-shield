@@ -19,7 +19,7 @@ Iron Shield watches the JSON5 configuration file for changes while it runs.
 
 - Displays configured service links, grouped by section.
 - Probes enabled services and retains a short in-memory uptime history.
-- Pushes availability to the dashboard over WebSockets and keeps `/uptime` available for SSE clients.
+- Pushes availability to the dashboard over WebSockets and keeps `/api/v1/uptime` available for SSE clients.
 - Offers a Dark, System or Light theme switch. The browser remembers the theme in a cookie.
 - Serves service icons through an ID-based endpoint with local overrides and bounded background caching, and provides best-effort OpenTelemetry metrics and usage-event export.
 - Runs as a local process or a container on port `3000` by default.
@@ -68,7 +68,7 @@ Do not commit `config.json5`; it may contain internal service URLs.
 - `disabled` — skips uptime monitoring while retaining the launcher link.
 
 The dashboard watches its configuration file for changes. To save changes through
-`POST /api/config`, mount the configuration file with write access.
+`POST /api/v1/config`, mount the configuration file with write access.
 
 Configuration can also be supplied as TOML by passing a `.toml` file as the
 second command-line argument. The configuration API saves in the original format.
@@ -162,4 +162,4 @@ See [Configure visibility and settings](docs/10-19%20Run%20Iron%20Shield/11%20Bu
 for environment variables, group matching, unidentified callers, token setup,
 and configuration reload behavior.
 
-Discover the management API at `/llms.txt`, `/api/docs`, and `/openapi.json`.
+Discover the management API at `/llms.txt`, `/api/v1/docs`, and `/api/v1/openapi.json`.

@@ -46,7 +46,12 @@ struct Page {
 #[derive(Default)]
 struct Snapshot {
     hosts: HashMap<IpAddr, Host>,
+    by_id: HashMap<String, Host>,
     synced: Option<(Instant, SystemTime)>,
+    running: bool,
+    last_attempt: Option<SystemTime>,
+    last_error: Option<String>,
+    last_outcome: Option<&'static str>,
 }
 
 /// Inventory result exposed to the future visibility policy.
@@ -99,10 +104,33 @@ impl Inventory {
     pub fn last_success(&self) -> Option<SystemTime> {
         self.snapshot.read().ok()?.synced.map(|(_, time)| time)
     }
+    pub fn status(&self) -> serde_json::Value {
+        let Ok(s) = self.snapshot.read() else {
+            return serde_json::json!({"error":"inventory unavailable"});
+        };
+        let timestamp = |time: SystemTime| {
+            time.duration_since(SystemTime::UNIX_EPOCH)
+                .ok()
+                .map(|v| v.as_secs())
+        };
+        serde_json::json!({"running":s.running,"fresh":s.synced.is_some_and(|(t,_)| t.elapsed() < self.freshness),"last_success":s.synced.and_then(|(_,t)| timestamp(t)),"last_attempt":s.last_attempt.and_then(timestamp),"last_outcome":s.last_outcome,"last_error":s.last_error})
+    }
+    pub fn host(&self, id: &str) -> Result<Option<Host>, &'static str> {
+        let s = self.snapshot.read().map_err(|_| "inventory unavailable")?;
+        let (at, _) = s.synced.ok_or("inventory unavailable")?;
+        if at.elapsed() >= self.freshness {
+            return Err("inventory stale");
+        }
+        Ok(s.by_id.get(id).cloned())
+    }
     pub(crate) fn replace(&self, hosts: Vec<Host>) -> Result<(), &'static str> {
         let mut map = HashMap::new();
         let mut addresses = HashSet::new();
+        let mut by_id = HashMap::new();
         for host in hosts {
+            if by_id.insert(host.id.clone(), host.clone()).is_some() {
+                return Err("duplicate host ID");
+            }
             for ip in &host.ip_addresses {
                 if !addresses.insert(*ip) {
                     return Err("duplicate overlay IP");
@@ -116,10 +144,9 @@ impl Inventory {
             .snapshot
             .write()
             .map_err(|_| "inventory lock poisoned")?;
-        *snapshot = Snapshot {
-            hosts: map,
-            synced: Some((Instant::now(), SystemTime::now())),
-        };
+        snapshot.hosts = map;
+        snapshot.by_id = by_id;
+        snapshot.synced = Some((Instant::now(), SystemTime::now()));
         Ok(())
     }
 }
@@ -218,8 +245,18 @@ pub fn start(
             return;
         };
         loop {
+            if let Ok(mut s) = inventory.snapshot.write() {
+                s.running = true;
+                s.last_attempt = Some(SystemTime::now());
+            }
             let result = tokio::select! { () = shutdown.cancelled() => break, result = fetch(&client, &token, &network, API) => result };
-            match result.and_then(|hosts| inventory.replace(hosts).map_err(str::to_owned)) {
+            let result = result.and_then(|hosts| inventory.replace(hosts).map_err(str::to_owned));
+            if let Ok(mut s) = inventory.snapshot.write() {
+                s.running = false;
+                s.last_error = result.as_ref().err().cloned();
+                s.last_outcome = Some(if result.is_ok() { "success" } else { "failure" });
+            }
+            match result {
                 Ok(()) => tracing::debug!("Nebula inventory refreshed"),
                 Err(error) => tracing::warn!(%error, "Nebula inventory refresh failed"),
             }
@@ -231,6 +268,26 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inventory_supports_blocked_host_preview_and_rejects_duplicate_ids() {
+        let inventory = Inventory::new(Duration::from_secs(60));
+        let host = Host {
+            id: "blocked".into(),
+            name: "Blocked".into(),
+            network_id: "n".into(),
+            ip_addresses: vec!["100.64.0.10".parse().unwrap()],
+            tags: vec!["iron:admin".into()],
+            is_blocked: true,
+        };
+        inventory.replace(vec![host.clone()]).unwrap();
+        assert_eq!(inventory.host("blocked").unwrap(), Some(host.clone()));
+        assert_eq!(
+            inventory.resolve_peer("100.64.0.10:1234".parse().unwrap()),
+            Resolution::Unknown
+        );
+        assert!(inventory.replace(vec![host.clone(), host]).is_err());
+        assert!(inventory.host("blocked").unwrap().is_some());
+    }
     #[tokio::test]
     async fn inventory_fetch_follows_pages_and_rejects_repeated_cursors() {
         use axum::{Json, Router, extract::Query, routing::get};

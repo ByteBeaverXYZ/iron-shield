@@ -295,7 +295,24 @@ pub fn snapshot_current_histories(state: &UptimeState) -> Vec<UptimeHistory> {
 
 /// Start the server's monitoring service, independent of connected clients.
 #[allow(clippy::too_many_lines)]
+#[derive(Default)]
+pub struct ManualChecks {
+    pub pending: std::sync::Mutex<std::collections::HashSet<String>>,
+    pub active: std::sync::Mutex<std::collections::HashSet<String>>,
+    pub running: std::sync::atomic::AtomicBool,
+}
+
 pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()> {
+    start_monitoring_with_requests(state, Arc::new(ManualChecks::default()))
+}
+
+pub fn start_monitoring_with_requests(
+    state: &Arc<UptimeState>,
+    requests: Arc<ManualChecks>,
+) -> tokio::task::JoinHandle<()> {
+    requests
+        .running
+        .store(true, std::sync::atomic::Ordering::Release);
     // Clone the config and history for use in the stream
     let config = state.config.clone();
     let history_map = state.history.clone();
@@ -337,6 +354,15 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
     // Spawn a task to periodically check sites and send updates
     let shutdown_token_for_task = shutdown_token.clone();
     tokio::spawn(async move {
+        struct RunningGuard(Arc<ManualChecks>);
+        impl Drop for RunningGuard {
+            fn drop(&mut self) {
+                self.0
+                    .running
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let _guard = RunningGuard(Arc::clone(&requests));
         info!("Starting uptime monitoring service");
 
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
@@ -359,7 +385,9 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
                             err.id()
                         }
                     };
-                    in_flight.remove(&id);
+                    if let Some(site) = in_flight.remove(&id) {
+                        if let Ok(mut active) = requests.active.lock() { active.remove(&site); }
+                    }
                     continue;
                 }
                 _ = ticker.tick() => {}
@@ -377,6 +405,11 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
                 let _ = tx.send(changed);
             }
             let now = Instant::now();
+            let requested = requests
+                .pending
+                .lock()
+                .map(|mut pending| std::mem::take(&mut *pending))
+                .unwrap_or_default();
 
             let sites_snapshot = {
                 match config.read() {
@@ -447,15 +480,19 @@ pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()>
                     .max(crate::config::MIN_MONITOR_INTERVAL_SECS);
                 let required_interval = Duration::from_secs(interval_secs);
 
-                let should_check = match last_check_times.get(&site.id) {
-                    Some((target, last_time)) => {
-                        target != site.probe_target()
-                            || now.duration_since(*last_time) >= required_interval
-                    }
-                    None => true,
-                };
+                let should_check = requested.contains(&site.id)
+                    || match last_check_times.get(&site.id) {
+                        Some((target, last_time)) => {
+                            target != site.probe_target()
+                                || now.duration_since(*last_time) >= required_interval
+                        }
+                        None => true,
+                    };
 
                 if should_check {
+                    if let Ok(mut active) = requests.active.lock() {
+                        active.insert(site.id.clone());
+                    }
                     last_check_times
                         .insert(site.id.clone(), (site.probe_target().to_string(), now));
                     sites_due.push(site.clone());
@@ -1071,7 +1108,8 @@ mod tests {
             launcher.launcher_only = true;
             config.sites.push(launcher);
         }
-        let monitor = start_monitoring(&state);
+        let requests = Arc::new(ManualChecks::default());
+        let monitor = start_monitoring_with_requests(&state, Arc::clone(&requests));
         tokio::time::timeout(Duration::from_secs(3), async {
             while count.load(Ordering::SeqCst) < 1
                 || snapshot_current_histories(&state)[0].status != UptimeStatus::Up
@@ -1114,6 +1152,15 @@ mod tests {
         drop((body, second));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(count.load(Ordering::SeqCst), 1);
+        requests.pending.lock().unwrap().insert("local".into());
+        requests.pending.lock().unwrap().insert("local".into());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while count.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         assert!(
             snapshot_current_histories(&state)
                 .iter()
@@ -1148,7 +1195,7 @@ mod tests {
                 uptime_percentage: 0.0,
             });
         tokio::time::timeout(Duration::from_secs(13), async {
-            while count.load(Ordering::SeqCst) < 2 {
+            while count.load(Ordering::SeqCst) < 3 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })

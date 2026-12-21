@@ -41,7 +41,10 @@ fn error(status: StatusCode, message: &'static str) -> Response {
     (status, Json(json!({"error": message}))).into_response()
 }
 fn bad() -> Response {
-    error(StatusCode::BAD_REQUEST, "Invalid configuration")
+    (StatusCode::BAD_REQUEST, Json(json!({"valid":false,"error":"Invalid configuration", "errors":[{"field":"body","message":"Invalid or unsupported input"}]}))).into_response()
+}
+fn invalid_json(error: &serde_json::Error) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({"valid":false,"error":"Invalid configuration", "errors":[{"field":"body","message":error.to_string()}]}))).into_response()
 }
 fn internal() -> Response {
     error(
@@ -71,6 +74,159 @@ fn valid(config: &Config) -> bool {
                 && site.monitor_interval_secs >= crate::config::MIN_MONITOR_INTERVAL_SECS
         })
 }
+fn validation_errors(config: &Config) -> Vec<Value> {
+    let mut errors = Vec::new();
+    let mut add =
+        |field: String, message: &str| errors.push(json!({"field":field,"message":message}));
+    if config.site_name.trim().is_empty() {
+        add("site_name".into(), "must not be empty");
+    }
+    if config
+        .opentelemetry_endpoint
+        .as_ref()
+        .is_some_and(|s| s.trim().is_empty() || url::Url::parse(s).is_err())
+    {
+        add(
+            "opentelemetry_endpoint".into(),
+            "must be a valid URL or null",
+        );
+    }
+    let mut ids = HashSet::new();
+    for (i, site) in config.sites.iter().enumerate() {
+        let field = |name: &str| format!("sites[{i}].{name}");
+        if !crate::config::valid_site_id(&site.id) {
+            add(field("id"), "invalid service ID");
+        }
+        if !ids.insert(&site.id) {
+            add(field("id"), "duplicate service ID");
+        }
+        if site.name.trim().is_empty() {
+            add(field("name"), "must not be empty");
+        }
+        if url::Url::parse(&site.url).is_err() {
+            add(field("url"), "must be a valid URL");
+        }
+        if site
+            .probe_url
+            .as_deref()
+            .is_some_and(|s| !crate::config::valid_probe_url(s))
+        {
+            add(field("probe_url"), "must be a valid probe URL");
+        }
+        if site.monitor_interval_secs < crate::config::MIN_MONITOR_INTERVAL_SECS {
+            add(
+                field("monitor_interval_secs"),
+                "must be at least 11 seconds",
+            );
+        }
+    }
+    errors
+}
+fn validation_response(config: &Config) -> Response {
+    let errors = validation_errors(config);
+    let status = if errors.is_empty() {
+        StatusCode::OK
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (
+        status,
+        Json(json!({"valid":errors.is_empty(), "errors":errors})),
+    )
+        .into_response()
+}
+pub async fn validate_config(
+    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else { return bad() };
+    let update = match serde_json::from_value::<crate::settings::ConfigUpdate>(body.clone()) {
+        Ok(update) => update,
+        Err(error) => return invalid_json(&error),
+    };
+    let mut normalized = body;
+    if let Some(sites) = normalized.get_mut("sites").and_then(Value::as_array_mut) {
+        for site in sites.iter_mut() {
+            if let Some(object) = site.as_object_mut() {
+                if object
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+                {
+                    let Ok(id) = crate::config::new_site_id() else {
+                        return internal();
+                    };
+                    object.insert("id".into(), json!(id));
+                }
+            }
+        }
+    }
+    let config = match serde_json::from_value::<Config>(normalized) {
+        Ok(config) => config,
+        Err(error) => return invalid_json(&error),
+    };
+    if !validation_errors(&config).is_empty() {
+        return validation_response(&config);
+    }
+    if let Err(error) = update.validate() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"valid":false,"errors":[{"field":"configuration","message":error.to_string()}]}))).into_response();
+    }
+    validation_response(&config)
+}
+pub async fn validate_create(
+    State(state): State<Arc<UptimeState>>,
+    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else { return bad() };
+    let Ok(mut body) = body_object(body, SITE_FIELDS) else {
+        return bad();
+    };
+    if !body.contains_key("id") {
+        let Ok(id) = crate::config::new_site_id() else {
+            return internal();
+        };
+        body.insert("id".into(), json!(id));
+    }
+    let site = match serde_json::from_value::<Site>(Value::Object(body)) {
+        Ok(site) => site,
+        Err(error) => return invalid_json(&error),
+    };
+    let Ok(config) = state.config.read() else {
+        return internal();
+    };
+    let mut config = config.clone();
+    config.sites.push(site);
+    validation_response(&config)
+}
+pub async fn validate_update(
+    State(state): State<Arc<UptimeState>>,
+    Path(id): Path<String>,
+    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else { return bad() };
+    let Ok(patch) = body_object(body, SITE_FIELDS) else {
+        return bad();
+    };
+    if patch.contains_key("id") {
+        return bad();
+    }
+    let Ok(config) = state.config.read() else {
+        return internal();
+    };
+    let mut config = config.clone();
+    let Some(site) = config.sites.iter_mut().find(|site| site.id == id) else {
+        return error(StatusCode::NOT_FOUND, "Service not found");
+    };
+    let Ok(mut value) = serde_json::to_value(&*site) else {
+        return internal();
+    };
+    value.as_object_mut().unwrap().extend(patch);
+    let updated = match serde_json::from_value::<Site>(value) {
+        Ok(site) => site,
+        Err(error) => return invalid_json(&error),
+    };
+    *site = updated;
+    validation_response(&config)
+}
 fn body_object(body: Value, fields: &[&str]) -> Result<serde_json::Map<String, Value>, Response> {
     let Some(body) = body.as_object() else {
         return Err(bad());
@@ -82,7 +238,7 @@ fn body_object(body: Value, fields: &[&str]) -> Result<serde_json::Map<String, V
 }
 fn persist(state: &UptimeState, config: &Config) -> Result<(), Response> {
     if !valid(config) {
-        return Err(bad());
+        return Err(validation_response(config));
     }
     let path = &state.config_file_path;
     let contents = if path.extension().is_some_and(|ext| ext == "toml") {
@@ -208,12 +364,13 @@ pub async fn create_service(
         };
         body.insert("id".into(), json!(id));
     }
-    let Ok(site) = serde_json::from_value::<Site>(Value::Object(body)) else {
-        return bad();
+    let site = match serde_json::from_value::<Site>(Value::Object(body)) {
+        Ok(site) => site,
+        Err(error) => return invalid_json(&error),
     };
     mutate(&state, |config| {
         if config.sites.iter().any(|s| s.id == site.id) {
-            return Err(error(StatusCode::CONFLICT, "Service ID already exists"));
+            return Err((StatusCode::CONFLICT, Json(json!({"error":"Service ID already exists", "errors":[{"field":"id","message":"already exists"}]}))).into_response());
         }
         let value = serde_json::to_value(&site).map_err(|_| internal())?;
         config.sites.push(site);
@@ -244,7 +401,7 @@ pub async fn patch_service(
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "Service not found"))?;
         let mut value = serde_json::to_value(&*site).map_err(|_| internal())?;
         value.as_object_mut().unwrap().extend(patch);
-        *site = serde_json::from_value(value).map_err(|_| bad())?;
+        *site = serde_json::from_value(value).map_err(|error| invalid_json(&error))?;
         Ok((
             StatusCode::OK,
             serde_json::to_value(&*site).map_err(|_| internal())?,
@@ -268,6 +425,39 @@ pub async fn delete_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validation_identifies_fields_and_duplicate_ids() {
+        let site: Site = serde_json::from_value(
+            json!({"id":"same","name":" ","url":"bad","tags":[],"monitor_interval_secs":1}),
+        )
+        .unwrap();
+        let config = Config {
+            sites: vec![site.clone(), site],
+            ..Config::default()
+        };
+        let errors = validation_errors(&config);
+        let fields: Vec<_> = errors.iter().filter_map(|e| e["field"].as_str()).collect();
+        assert!(fields.contains(&"sites[0].name"));
+        assert!(fields.contains(&"sites[0].url"));
+        assert!(fields.contains(&"sites[0].monitor_interval_secs"));
+        assert!(fields.contains(&"sites[1].id"));
+    }
+
+    #[tokio::test]
+    async fn whole_config_validation_accepts_generated_ids_and_rejects_invalid_fields() {
+        use http_body_util::BodyExt;
+        let input = json!({"site_name":"Dashboard","sites":[{"name":"One","url":"https://example.com","category":"Other","tags":[]} ]});
+        let response = validate_config(Ok(Json(input.clone()))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut invalid = input;
+        invalid["sites"][0]["url"] = json!("not a url");
+        let response = validate_config(Ok(Json(invalid))).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["errors"][0]["field"], "sites[0].url");
+    }
     use axum::{Router, routing::get};
     use std::{collections::HashMap, sync::RwLock};
     use tokio::sync::broadcast;
@@ -390,7 +580,7 @@ mod tests {
     fn discovery_spec_is_valid_json_and_excludes_instance_secrets() {
         let spec: Value = serde_json::from_str(include_str!("../docs/api/openapi.json")).unwrap();
         assert_eq!(spec["openapi"], "3.1.0");
-        assert!(spec["paths"]["/api/services/{id}"]["patch"].is_object());
+        assert!(spec["paths"]["/api/v1/services/{id}"]["patch"].is_object());
         assert!(
             spec["components"]["schemas"]["Settings"]["properties"]
                 .get("clock")

@@ -295,17 +295,17 @@ pub struct SiteUpdate {
 /// use iron_shield::settings::save_config;
 ///
 /// let app = Router::new()
-///     .route("/api/config", post(save_config));
+///     .route("/api/v1/config", post(save_config));
 /// ```
 pub async fn save_config(
     State(state): State<Arc<UptimeState>>,
     Json(payload): Json<ConfigUpdate>,
 ) -> impl IntoResponse {
     tracing::info!("Saving configuration");
-    if payload.validate().is_err() {
+    if let Err(error) = payload.validate() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"Invalid configuration"})),
+            Json(serde_json::json!({"error":"Invalid configuration", "errors":[{"field":"configuration", "message":error.to_string()}]})),
         )
             .into_response();
     }

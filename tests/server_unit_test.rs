@@ -8,7 +8,6 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     time::Duration,
 };
-use tempfile::NamedTempFile;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
@@ -40,7 +39,10 @@ async fn find_available_port() -> Option<u16> {
 #[tokio::test]
 async fn test_server_starts_and_serves_index() {
     // Create a temporary config file
-    let mut config_file = NamedTempFile::new().expect("Failed to create temp config file");
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("config.json5");
+    let mut config_file = std::fs::File::create(&config_path).unwrap();
+    std::fs::write(directory.path().join("settings-token"), "test-token").unwrap();
     let test_config = Config {
         settings_token: None,
         site_name: "Test Site".to_string(),
@@ -71,7 +73,6 @@ async fn test_server_starts_and_serves_index() {
     config_file
         .write_all(config_content.as_bytes())
         .expect("Failed to write to temp config file");
-    let config_path = config_file.path().to_path_buf();
 
     let Some(port) = find_available_port().await else {
         return;
@@ -94,6 +95,80 @@ async fn test_server_starts_and_serves_index() {
 
     // Make a request to the index page
     let client = reqwest::Client::new();
+    for path in ["/health", "/ready", "/api/v1/openapi.json"] {
+        assert_eq!(
+            client
+                .get(format!("{server_address}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        client
+            .get(format!("{server_address}/api/v1/services"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(format!("{server_address}/api/services"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let status = client
+        .get(format!("{server_address}/api/v1/services/example/status"))
+        .bearer_auth("test-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(status.status(), StatusCode::OK);
+    assert_eq!(
+        status.json::<serde_json::Value>().await.unwrap()["site_id"],
+        "example"
+    );
+    let inventory = client
+        .get(format!("{server_address}/api/v1/nebula/inventory"))
+        .bearer_auth("test-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        inventory.json::<serde_json::Value>().await.unwrap()["enabled"],
+        false
+    );
+    let invalid = client
+        .post(format!("{server_address}/api/v1/validate/services"))
+        .bearer_auth("test-token")
+        .json(&serde_json::json!({"name":"", "url":"bad", "tags":[]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        !invalid.json::<serde_json::Value>().await.unwrap()["errors"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        client
+            .post(format!("{server_address}/api/v1/services/example/check"))
+            .bearer_auth("test-token")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
     let response = client
         .get(&server_address)
         .send()

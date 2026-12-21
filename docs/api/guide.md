@@ -1,27 +1,35 @@
 # Iron Shield management API
 
-Documentation is public. All management reads and writes require `Authorization: Bearer <token>`; `/api/telemetry/click` is not a management endpoint. The token file defaults to `settings-token` beside the main configuration file; `IRON_SETTINGS_TOKEN_FILE` overrides its path. Trimmed file contents are used on each request, so file edits and atomic replacements take effect immediately. Missing, unreadable, or empty files disable management; configure restrictive filesystem permissions and do not commit the token. A legacy `settings_token` in the main config is ignored: move its value into the token file. The dashboard warning can be hidden with `IRON_HIDE_SETTINGS_TOKEN_WARNING=true`.
+Documentation is public. All management reads and writes require `Authorization: Bearer <token>`; `/api/v1/telemetry/click` is not a management endpoint. The token file defaults to `settings-token` beside the main configuration file; `IRON_SETTINGS_TOKEN_FILE` overrides its path. Trimmed file contents are used on each request, so file edits and atomic replacements take effect immediately. Missing, unreadable, or empty files disable management; configure restrictive filesystem permissions and do not commit the token. A legacy `settings_token` in the main config is ignored: move its value into the token file. The dashboard warning can be hidden with `IRON_HIDE_SETTINGS_TOKEN_WARNING=true`.
 
 ## Operations
 
-- `GET /api/settings`: global settings (`site_name`, `opentelemetry_endpoint`).
-- `PATCH /api/settings`: modify supplied global fields.
-- `GET /api/services`: list services.
-- `POST /api/services`: create a service; `name`, `url`, and `tags` are required. `id` may be supplied or generated.
-- `GET /api/services/{id}`: read one service.
-- `PATCH /api/services/{id}`: modify supplied fields; `id` cannot be changed.
-- `DELETE /api/services/{id}`: delete a service.
-- `POST /api/config`: legacy whole-configuration replacement; this is also token protected. See the `LegacyConfigUpdate` schema in `/openapi.json`.
-- `POST /api/nebula/inventory/refresh`: queue an immediate Defined Networking host inventory refresh. Returns 202 when queued or already pending, 401 without valid management credentials, and 503 if the integration is disabled or its worker is unavailable. The refresh runs asynchronously; 202 does not report its outcome. Requests may be coalesced, and a failed refresh retains the last successful inventory until it expires. The normal five-minute refresh continues.
+- `GET /health`: process liveness; `GET /ready`: server is ready with a loaded configuration. These endpoints are public.
+- `GET /api/v1/nebula/inventory`: inventory freshness, running state, and last attempt and success timestamps in Unix seconds. The most recent failure is a sanitized error category. The state is in memory.
+- `GET /api/v1/nebula/hosts/{id}/visibility`: preview the current visibility policy for a host in a fresh inventory, including blocked hosts. Returns 404 for an unknown host and 503 when inventory is unavailable or stale.
+- `GET /api/v1/services/{id}/status`: current monitoring status and retained history.
+- `POST /api/v1/services/{id}/check`: queue an immediate check; returns 202, 404 if absent, or 409 for disabled or launcher-only services. Repeated requests are coalesced and use the normal scheduler and history.
+- `POST /api/v1/validate/config`: validate a complete configuration without saving.
+- `POST /api/v1/validate/services`: validate a service creation without saving.
+- `POST /api/v1/validate/services/{id}`: validate a partial update against the current service without saving. Validation responses contain a `valid` flag and a list of field errors.
+- `GET /api/v1/settings`: global settings (`site_name`, `opentelemetry_endpoint`).
+- `PATCH /api/v1/settings`: modify supplied global fields.
+- `GET /api/v1/services`: list services.
+- `POST /api/v1/services`: create a service; `name`, `url`, and `tags` are required. `id` may be supplied or generated.
+- `GET /api/v1/services/{id}`: read one service.
+- `PATCH /api/v1/services/{id}`: modify supplied fields; `id` cannot be changed.
+- `DELETE /api/v1/services/{id}`: delete a service.
+- `POST /api/v1/config`: legacy whole-configuration replacement; this is also token protected. See the `LegacyConfigUpdate` schema in `/api/v1/openapi.json`.
+- `POST /api/v1/nebula/inventory/refresh`: queue an immediate Defined Networking host inventory refresh. Returns 202 when queued or already pending, 401 without valid management credentials, and 503 if the integration is disabled or its worker is unavailable. The refresh runs asynchronously; 202 does not report its outcome. Requests may be coalesced, and a failed refresh retains the last successful inventory until it expires. The normal five-minute refresh continues.
 
-Service fields are `id`, `name`, `url`, `tags`, `access_groups`, `icon_path`, `icon_url`, `probe_url`, `launcher_only`, `section`, `pinned`, `order`, `short_label`, `aliases`, `category`, `monitor_interval_secs`, and `disabled`. Optional string fields can be cleared with `null`. Omitted fields remain unchanged on PATCH; unknown fields are rejected. JSON fields and defaults are specified in `/openapi.json`.
+Service fields are `id`, `name`, `url`, `tags`, `access_groups`, `icon_path`, `icon_url`, `probe_url`, `launcher_only`, `section`, `pinned`, `order`, `short_label`, `aliases`, `category`, `monitor_interval_secs`, and `disabled`. Optional string fields can be cleared with `null`. Omitted fields remain unchanged on PATCH; unknown fields are rejected. JSON fields and defaults are specified in `/api/v1/openapi.json`.
 
 For example (supply the token in the environment, not in shell history):
 
 ```sh
-curl -H "Authorization: Bearer $IRON_SETTINGS_TOKEN" http://localhost:3000/api/services
-curl -X POST -H "Authorization: Bearer $IRON_SETTINGS_TOKEN" -H 'Content-Type: application/json' -d '{"id":"google","name":"Google","url":"https://google.com","tags":[],"access_groups":["search"]}' http://localhost:3000/api/services
-curl -X PATCH -H "Authorization: Bearer $IRON_SETTINGS_TOKEN" -H 'Content-Type: application/json' -d '{"short_label":"Search"}' http://localhost:3000/api/services/google
+curl -H "Authorization: Bearer $IRON_SETTINGS_TOKEN" http://localhost:3000/api/v1/services
+curl -X POST -H "Authorization: Bearer $IRON_SETTINGS_TOKEN" -H 'Content-Type: application/json' -d '{"id":"google","name":"Google","url":"https://google.com","tags":[],"access_groups":["search"]}' http://localhost:3000/api/v1/services
+curl -X PATCH -H "Authorization: Bearer $IRON_SETTINGS_TOKEN" -H 'Content-Type: application/json' -d '{"short_label":"Search"}' http://localhost:3000/api/v1/services/google
 ```
 
 Creation returns 201, reads and updates 200, and deletion 204. Errors use `{"error":"..."}` and status 400, 401, 404, 409, or 500. Successful changes persist in the original JSON5 or TOML format and apply immediately; comments and formatting may be rewritten. Simultaneous API and external file edits are last-write-wins. The application keeps the last valid configuration if a watched file fails to reload.

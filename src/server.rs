@@ -15,7 +15,7 @@ use crate::error::Result;
 use crate::icons::{IconState, icon};
 use crate::settings::save_config;
 use crate::telemetry::track_site_click;
-use crate::uptime::{UptimeState, start_monitoring};
+use crate::uptime::UptimeState;
 use axum::{
     Router,
     extract::{Request, State},
@@ -80,6 +80,114 @@ async fn refresh_nebula_inventory(
     }
 }
 
+async fn inventory_status(
+    axum::Extension(inventory): axum::Extension<Option<Arc<crate::nebula::Inventory>>>,
+) -> Response {
+    axum::Json(inventory.map_or_else(
+        || serde_json::json!({"enabled":false}),
+        |i| {
+            let mut value = i.status();
+            value["enabled"] = true.into();
+            value
+        },
+    ))
+    .into_response()
+}
+
+async fn visibility_preview(
+    State(state): State<Arc<UptimeState>>,
+    axum::Extension(inventory): axum::Extension<Option<Arc<crate::nebula::Inventory>>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    let Some(inventory) = inventory else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "Inventory disabled",
+        )
+            .into_response();
+    };
+    let host = match inventory.host(&id) {
+        Ok(Some(host)) => host,
+        Ok(None) => return (axum::http::StatusCode::NOT_FOUND, "Host not found").into_response(),
+        Err(error) => return (axum::http::StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
+    };
+    let Ok(config) = state.config.read() else {
+        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let resolution = if host.is_blocked {
+        crate::nebula::Resolution::Unknown
+    } else {
+        crate::nebula::Resolution::Host(host.clone())
+    };
+    let visible = crate::nebula::visible_sites(&resolution, &config.sites);
+    let services: Vec<_> = config.sites.iter().map(|site| {
+        let matching: Vec<_> = site.access_groups.iter().filter(|group| !group.is_empty() && host.tags.iter().any(|tag| tag.strip_prefix("iron:") == Some(group.as_str()))).collect();
+        let reason = if host.is_blocked { "blocked host is treated as unrecognized" } else if host.tags.iter().any(|tag| tag == "iron:all") { "host has iron:all" } else if site.access_groups.is_empty() { "service has no access groups" } else if !matching.is_empty() { "host tag matches access group" } else { "no matching access group" };
+        serde_json::json!({"id":site.id,"name":site.name,"visible":visible.iter().any(|s| s.id == site.id),"reason":reason,"matching_groups":matching})
+    }).collect();
+    axum::Json(serde_json::json!({"host_id":host.id,"blocked":host.is_blocked,"tags":host.tags,"services":services})).into_response()
+}
+
+async fn service_status(
+    State(state): State<Arc<UptimeState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if !state
+        .config
+        .read()
+        .is_ok_and(|c| c.sites.iter().any(|s| s.id == id))
+    {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    }
+    match crate::uptime::snapshot_current_histories(&state)
+        .into_iter()
+        .find(|s| s.site_id == id)
+    {
+        Some(status) => axum::Json(status).into_response(),
+        None => axum::Json(serde_json::json!({"site_id":id,"status":"not_monitored","history":[]}))
+            .into_response(),
+    }
+}
+
+async fn check_service(
+    State(state): State<Arc<UptimeState>>,
+    axum::Extension(requests): axum::Extension<Arc<crate::uptime::ManualChecks>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if !requests.running.load(std::sync::atomic::Ordering::Acquire) {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "Monitoring worker unavailable",
+        )
+            .into_response();
+    }
+    let Ok(config) = state.config.read() else {
+        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Some(site) = config.sites.iter().find(|site| site.id == id) else {
+        return (axum::http::StatusCode::NOT_FOUND, "Service not found").into_response();
+    };
+    if site.disabled || site.launcher_only {
+        return (
+            axum::http::StatusCode::CONFLICT,
+            "Service is disabled or launcher-only",
+        )
+            .into_response();
+    }
+    if requests
+        .active
+        .lock()
+        .is_ok_and(|active| active.contains(&id))
+    {
+        return axum::http::StatusCode::ACCEPTED.into_response();
+    }
+    let Ok(mut pending) = requests.pending.lock() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    pending.insert(id);
+    axum::http::StatusCode::ACCEPTED.into_response()
+}
+
 async fn topcoat_peer(mut request: Request, next: Next) -> Response {
     if let Some(axum::extract::ConnectInfo(peer)) = request
         .extensions()
@@ -101,8 +209,8 @@ async fn topcoat_peer(mut request: Request, next: Next) -> Response {
 ///
 /// The server serves the following endpoints:
 /// - / - Main dashboard page
-/// - /api/config - Settings API endpoint for updating configuration
-/// - /uptime - Server-Sent Events endpoint for real-time uptime updates
+/// - /api/v1/config - Settings API endpoint for updating configuration
+/// - /api/v1/uptime - Server-Sent Events endpoint for real-time uptime updates
 /// - /static/\* - Static file serving for CSS, JS, and assets
 ///
 /// # Arguments
@@ -241,6 +349,7 @@ pub async fn run(
     ));
     let (refresh_sender, refresh_receiver) = tokio::sync::mpsc::channel(1);
     let refresh_sender = nebula.as_ref().map(|_| refresh_sender);
+    let checks = Arc::new(crate::uptime::ManualChecks::default());
 
     let icon_routes = Router::new()
         .route("/icons/{site_id}", get(icon))
@@ -263,7 +372,7 @@ pub async fn run(
             }),
         )
         .route(
-            "/api/docs",
+            "/api/v1/docs",
             get(|| async {
                 (
                     [(
@@ -275,7 +384,7 @@ pub async fn run(
             }),
         )
         .route(
-            "/openapi.json",
+            "/api/v1/openapi.json",
             get(|| async {
                 (
                     [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -335,7 +444,7 @@ pub async fn run(
             }),
         )
         .route(
-            "/api/services",
+            "/api/v1/services",
             get(crate::api::list_services)
                 .post(crate::api::create_service)
                 .route_layer(middleware::from_fn_with_state(
@@ -344,7 +453,7 @@ pub async fn run(
                 )),
         )
         .route(
-            "/api/services/{id}",
+            "/api/v1/services/{id}",
             get(crate::api::get_service)
                 .patch(crate::api::patch_service)
                 .delete(crate::api::delete_service)
@@ -354,7 +463,7 @@ pub async fn run(
                 )),
         )
         .route(
-            "/api/settings",
+            "/api/v1/settings",
             get(crate::api::get_settings)
                 .patch(crate::api::patch_settings)
                 .route_layer(middleware::from_fn_with_state(
@@ -363,23 +472,75 @@ pub async fn run(
                 )),
         )
         .route(
-            "/api/nebula/inventory/refresh",
+            "/api/v1/nebula/inventory/refresh",
             post(refresh_nebula_inventory).route_layer(middleware::from_fn_with_state(
                 Arc::clone(&uptime_state),
                 settings_auth,
             )),
         )
         .route(
-            "/api/config",
+            "/api/v1/config",
             post(save_config).route_layer(middleware::from_fn_with_state(
                 Arc::clone(&uptime_state),
                 settings_auth,
             )),
         )
-        .route("/api/telemetry/click", post(track_site_click))
+        .route("/api/v1/telemetry/click", post(track_site_click))
+        .route("/health", get(|| async { axum::http::StatusCode::OK }))
+        .route("/ready", get(|| async { axum::http::StatusCode::OK }))
+        .route(
+            "/api/v1/nebula/inventory",
+            get(inventory_status).route_layer(middleware::from_fn_with_state(
+                Arc::clone(&uptime_state),
+                settings_auth,
+            )),
+        )
+        .route(
+            "/api/v1/nebula/hosts/{id}/visibility",
+            get(visibility_preview).route_layer(middleware::from_fn_with_state(
+                Arc::clone(&uptime_state),
+                settings_auth,
+            )),
+        )
+        .route(
+            "/api/v1/services/{id}/status",
+            get(service_status).route_layer(middleware::from_fn_with_state(
+                Arc::clone(&uptime_state),
+                settings_auth,
+            )),
+        )
+        .route(
+            "/api/v1/services/{id}/check",
+            post(check_service).route_layer(middleware::from_fn_with_state(
+                Arc::clone(&uptime_state),
+                settings_auth,
+            )),
+        )
+        .route(
+            "/api/v1/validate/config",
+            post(crate::api::validate_config).route_layer(middleware::from_fn_with_state(
+                Arc::clone(&uptime_state),
+                settings_auth,
+            )),
+        )
+        .route(
+            "/api/v1/validate/services",
+            post(crate::api::validate_create).route_layer(middleware::from_fn_with_state(
+                Arc::clone(&uptime_state),
+                settings_auth,
+            )),
+        )
+        .route(
+            "/api/v1/validate/services/{id}",
+            post(crate::api::validate_update).route_layer(middleware::from_fn_with_state(
+                Arc::clone(&uptime_state),
+                settings_auth,
+            )),
+        )
         .layer(axum::Extension(usage.clone()))
         .layer(axum::Extension(refresh_sender))
-        .route("/uptime", get(crate::uptime::filtered_uptime_stream))
+        .layer(axum::Extension(Arc::clone(&checks)))
+        .route("/api/v1/uptime", get(crate::uptime::filtered_uptime_stream))
         .fallback_service(TowerService::new(crate::index::dashboard_with_inventory(
             Arc::clone(&uptime_state),
             nebula.as_ref().map(|_| Arc::clone(&inventory)),
@@ -425,7 +586,7 @@ pub async fn run(
         )
     });
     let metrics = crate::telemetry::start_uptime_metrics(&uptime_state);
-    let monitor = start_monitoring(&uptime_state);
+    let monitor = crate::uptime::start_monitoring_with_requests(&uptime_state, checks);
     let shutdown = cancel_token.clone();
     let result = axum::serve(
         listener,
@@ -515,6 +676,59 @@ async fn shutdown_signal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn preview_uses_current_visibility_policy_for_blocked_and_known_hosts() {
+        use http_body_util::BodyExt;
+        let mut config = crate::config::Config::default();
+        config.sites = vec![serde_json::from_value(serde_json::json!({"id":"private","name":"Private","url":"https://example.com","tags":[],"access_groups":["admin"]})).unwrap()];
+        let state = Arc::new(UptimeState {
+            config: Arc::new(RwLock::new(config)),
+            history: Arc::new(RwLock::new(HashMap::new())),
+            latest_results: RwLock::new(HashMap::new()),
+            config_file_path: PathBuf::new(),
+            shutdown_events: broadcast::channel(1).0,
+            updates: broadcast::channel(1).0,
+            shutdown_token: CancellationToken::new(),
+        });
+        let inventory = Arc::new(crate::nebula::Inventory::new(
+            std::time::Duration::from_secs(60),
+        ));
+        let host = crate::nebula::Host {
+            id: "host".into(),
+            name: "Host".into(),
+            network_id: "n".into(),
+            ip_addresses: vec![],
+            tags: vec!["iron:family".into()],
+            is_blocked: false,
+        };
+        inventory.replace(vec![host.clone()]).unwrap();
+        let response = visibility_preview(
+            State(Arc::clone(&state)),
+            axum::Extension(Some(Arc::clone(&inventory))),
+            axum::extract::Path("host".into()),
+        )
+        .await;
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["services"][0]["visible"], false);
+        inventory
+            .replace(vec![crate::nebula::Host {
+                is_blocked: true,
+                ..host
+            }])
+            .unwrap();
+        let response = visibility_preview(
+            State(state),
+            axum::Extension(Some(inventory)),
+            axum::extract::Path("host".into()),
+        )
+        .await;
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["blocked"], true);
+        assert_eq!(value["services"][0]["visible"], true);
+    }
 
     #[tokio::test]
     async fn inventory_refresh_requires_auth_and_coalesces_requests() {

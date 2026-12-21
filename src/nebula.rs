@@ -233,7 +233,28 @@ pub fn start(
     network: String,
     interval: Duration,
     shutdown: CancellationToken,
+    refresh: tokio::sync::mpsc::Receiver<()>,
+) -> tokio::task::JoinHandle<()> {
+    start_with_api(
+        inventory,
+        token,
+        network,
+        interval,
+        shutdown,
+        refresh,
+        API.to_owned(),
+    )
+}
+
+// The endpoint is injected by local tests; production always uses the fixed API.
+pub(crate) fn start_with_api(
+    inventory: Arc<Inventory>,
+    token: String,
+    network: String,
+    interval: Duration,
+    shutdown: CancellationToken,
     mut refresh: tokio::sync::mpsc::Receiver<()>,
+    api: String,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let Ok(client) = reqwest::Client::builder()
@@ -249,7 +270,7 @@ pub fn start(
                 s.running = true;
                 s.last_attempt = Some(SystemTime::now());
             }
-            let result = tokio::select! { () = shutdown.cancelled() => break, result = fetch(&client, &token, &network, API) => result };
+            let result = tokio::select! { () = shutdown.cancelled() => break, result = fetch(&client, &token, &network, &api) => result };
             let result = result.and_then(|hosts| inventory.replace(hosts).map_err(str::to_owned));
             if let Ok(mut s) = inventory.snapshot.write() {
                 s.running = false;

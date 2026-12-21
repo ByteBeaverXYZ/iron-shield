@@ -678,6 +678,228 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn mocked_defined_networking_covers_inventory_refresh_and_previews() {
+        use axum::{
+            extract::Query,
+            http::{HeaderMap, StatusCode},
+        };
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let failures = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mock = Router::new().route(
+            "/v2/hosts",
+            get({
+                let failures = Arc::clone(&failures);
+                let calls = Arc::clone(&calls);
+                move |headers: HeaderMap, Query(query): Query<HashMap<String, String>>| {
+                    let failures = Arc::clone(&failures);
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        assert_eq!(
+                            headers.get("authorization").unwrap(),
+                            "Bearer mock-read-token"
+                        );
+                        assert_eq!(
+                            query.get("filter.networkID").map(String::as_str),
+                            Some("network-test")
+                        );
+                        assert_eq!(query.get("pageSize").map(String::as_str), Some("500"));
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        if failures.load(Ordering::SeqCst) {
+                            (StatusCode::SERVICE_UNAVAILABLE, "upstream private details")
+                        } else {
+                            (
+                                StatusCode::OK,
+                                include_str!("../tests/fixtures/nebula-hosts.json"),
+                            )
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_url = format!("http://{}/v2/hosts", listener.local_addr().unwrap());
+        let mock_server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("settings-token"), "management-token").unwrap();
+        let mut config = crate::config::Config::default();
+        config.sites = vec![serde_json::from_value(serde_json::json!({"id":"family-service", "name":"Family", "url":"https://example.com", "tags":[], "access_groups":["family"]})).unwrap()];
+        let state = Arc::new(UptimeState {
+            config: Arc::new(RwLock::new(config)),
+            history: Arc::new(RwLock::new(HashMap::new())),
+            latest_results: RwLock::new(HashMap::new()),
+            config_file_path: directory.path().join("config.json5"),
+            shutdown_events: broadcast::channel(1).0,
+            updates: broadcast::channel(1).0,
+            shutdown_token: CancellationToken::new(),
+        });
+        let inventory = Arc::new(crate::nebula::Inventory::new(Duration::from_secs(2)));
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        let shutdown = CancellationToken::new();
+        let worker = crate::nebula::start_with_api(
+            Arc::clone(&inventory),
+            "mock-read-token".into(),
+            "network-test".into(),
+            Duration::from_secs(300),
+            shutdown.clone(),
+            receiver,
+            mock_url,
+        );
+        let app = Router::new()
+            .route("/api/v1/nebula/inventory", get(inventory_status))
+            .route(
+                "/api/v1/nebula/inventory/refresh",
+                post(refresh_nebula_inventory),
+            )
+            .route(
+                "/api/v1/nebula/hosts/{id}/visibility",
+                get(visibility_preview),
+            )
+            .route_layer(middleware::from_fn_with_state(
+                Arc::clone(&state),
+                settings_auth,
+            ))
+            .layer(axum::Extension(Some(sender)))
+            .layer(axum::Extension(Some(Arc::clone(&inventory))))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let inventory_url = format!("{base}/api/v1/nebula/inventory");
+        let refresh_url = format!("{inventory_url}/refresh");
+        let wait_for_outcome = |outcome: &'static str| {
+            let client = &client;
+            let inventory_url = &inventory_url;
+            async move {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        let status = client
+                            .get(inventory_url)
+                            .bearer_auth("management-token")
+                            .send()
+                            .await
+                            .unwrap()
+                            .json::<serde_json::Value>()
+                            .await
+                            .unwrap();
+                        if status["last_outcome"] == outcome && status["running"] == false {
+                            break status;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let status = wait_for_outcome("success").await;
+        assert_eq!(status["enabled"], true);
+        assert_eq!(status["fresh"], true);
+        assert!(status["last_success"].is_number());
+        assert_eq!(
+            client.post(&refresh_url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        for (host, blocked, visible) in [
+            ("family", false, true),
+            ("admin", false, false),
+            ("blocked", true, true),
+        ] {
+            let response = client
+                .get(format!("{base}/api/v1/nebula/hosts/{host}/visibility"))
+                .bearer_auth("management-token")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let preview: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(preview["blocked"], blocked);
+            assert_eq!(preview["services"][0]["visible"], visible);
+        }
+        assert_eq!(
+            client
+                .get(format!("{base}/api/v1/nebula/hosts/missing/visibility"))
+                .bearer_auth("management-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(matches!(
+            inventory.resolve_peer("100.64.0.1:1234".parse().unwrap()),
+            crate::nebula::Resolution::Host(_)
+        ));
+        assert_eq!(
+            inventory.resolve_peer("100.64.0.5:1234".parse().unwrap()),
+            crate::nebula::Resolution::Unknown
+        );
+
+        failures.store(true, Ordering::SeqCst);
+        assert_eq!(
+            client
+                .post(&refresh_url)
+                .bearer_auth("management-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::ACCEPTED
+        );
+        let failed = wait_for_outcome("failure").await;
+        assert_eq!(failed["fresh"], true);
+        assert_eq!(failed["last_success"], status["last_success"]);
+        assert_eq!(failed["last_error"], "inventory request rejected");
+        assert!(inventory.host("family").unwrap().is_some());
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while inventory.status()["fresh"] == true {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            client
+                .get(format!("{base}/api/v1/nebula/hosts/family/visibility"))
+                .bearer_auth("management-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            inventory.resolve_peer("100.64.0.1:1234".parse().unwrap()),
+            crate::nebula::Resolution::Stale
+        );
+
+        failures.store(false, Ordering::SeqCst);
+        assert_eq!(
+            client
+                .post(&refresh_url)
+                .bearer_auth("management-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::ACCEPTED
+        );
+        let recovered = wait_for_outcome("success").await;
+        assert_eq!(recovered["fresh"], true);
+        assert_eq!(recovered["last_error"], serde_json::Value::Null);
+        assert!(calls.load(Ordering::SeqCst) >= 3);
+        shutdown.cancel();
+        worker.await.unwrap();
+        server.abort();
+        mock_server.abort();
+    }
+
+    #[tokio::test]
     async fn manual_check_requests_coalesce_and_reject_when_worker_stops() {
         use std::sync::atomic::Ordering;
         let mut config = crate::config::Config::default();

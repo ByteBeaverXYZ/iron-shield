@@ -136,36 +136,52 @@ fn validation_response(config: &Config) -> Response {
         .into_response()
 }
 pub async fn validate_config(
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    body: Result<Json<crate::settings::ConfigUpdate>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let Ok(Json(body)) = body else { return bad() };
-    let update = match serde_json::from_value::<crate::settings::ConfigUpdate>(body.clone()) {
-        Ok(update) => update,
-        Err(error) => return invalid_json(&error),
-    };
-    // The legacy save handler accepts ConfigUpdate and ignores fields outside
-    // that schema. Validate the same representation that it will actually save.
-    let Ok(mut normalized) = serde_json::to_value(&update) else {
-        return internal();
-    };
-    if let Some(sites) = normalized.get_mut("sites").and_then(Value::as_array_mut) {
-        for site in sites.iter_mut() {
-            if let Some(object) = site.as_object_mut()
-                && object
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .is_none_or(str::is_empty)
-            {
-                let Ok(id) = crate::config::new_site_id() else {
-                    return internal();
-                };
-                object.insert("id".into(), json!(id));
-            }
+    let Json(update) = match body {
+        Ok(value) => value,
+        Err(axum::extract::rejection::JsonRejection::JsonDataError(error)) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"valid":false,"error":"Invalid configuration", "errors":[{"field":"body","message":error.body_text()}]}))).into_response();
         }
+        Err(_) => return bad(),
+    };
+    // Mirror the fields accepted by the whole-configuration save handler.
+    let mut sites = Vec::with_capacity(update.sites.len());
+    for site in &update.sites {
+        let id = if site.id.is_empty() {
+            let Ok(id) = crate::config::new_site_id() else {
+                return internal();
+            };
+            id
+        } else {
+            site.id.clone()
+        };
+        sites.push(Site {
+            id,
+            name: site.name.clone(),
+            url: site.url.clone(),
+            probe_url: site.probe_url.clone(),
+            launcher_only: site.launcher_only,
+            section: site.section.clone(),
+            pinned: site.pinned,
+            order: site.order,
+            short_label: site.short_label.clone(),
+            aliases: site.aliases.clone(),
+            category: site.category.clone(),
+            tags: site.tags.clone(),
+            monitor_interval_secs: site.monitor_interval_secs,
+            disabled: site.disabled,
+            access_groups: Vec::new(),
+            icon_path: None,
+            icon_url: None,
+            uptime_percentage: 0.0,
+        });
     }
-    let config = match serde_json::from_value::<Config>(normalized) {
-        Ok(config) => config,
-        Err(error) => return invalid_json(&error),
+    let config = Config {
+        settings_token: None,
+        site_name: update.site_name.clone(),
+        opentelemetry_endpoint: update.opentelemetry_endpoint.clone(),
+        sites,
     };
     if !validation_errors(&config).is_empty() {
         return validation_response(&config);
@@ -451,11 +467,12 @@ mod tests {
     async fn whole_config_validation_accepts_generated_ids_and_rejects_invalid_fields() {
         use http_body_util::BodyExt;
         let input = json!({"site_name":"Dashboard","sites":[{"name":"One","url":"https://example.com","category":"Other","tags":[]} ]});
-        let response = validate_config(Ok(Json(input.clone()))).await;
+        let response =
+            validate_config(Ok(Json(serde_json::from_value(input.clone()).unwrap()))).await;
         assert_eq!(response.status(), StatusCode::OK);
         let mut invalid = input;
         invalid["sites"][0]["url"] = json!("not a url");
-        let response = validate_config(Ok(Json(invalid))).await;
+        let response = validate_config(Ok(Json(serde_json::from_value(invalid).unwrap()))).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let value: Value = serde_json::from_slice(&body).unwrap();

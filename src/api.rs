@@ -148,7 +148,7 @@ pub async fn validate_config(
     // Mirror the fields accepted by the whole-configuration save handler.
     // Requests are body-size limited by Axum. Keep the initial allocation small
     // even when a valid request contains many services; the vector can grow.
-    let mut sites = Vec::with_capacity(update.sites.len().min(256));
+    let mut sites = Vec::with_capacity(256);
     for site in &update.sites {
         let id = if site.id.is_empty() {
             let Ok(id) = crate::config::new_site_id() else {

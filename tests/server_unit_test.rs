@@ -128,7 +128,7 @@ async fn test_server_starts_and_serves_index() {
         .unwrap();
     assert_eq!(icon.status(), StatusCode::OK);
     assert_eq!(icon.headers()["content-type"], "image/svg+xml");
-    assert!(icon.text().await.unwrap().contains("#98c379"));
+    assert!(icon.text().await.unwrap().contains("<circle"));
 
     for asset in ["topcoat.js", "main.css", "favicon.svg"] {
         let response = client

@@ -76,7 +76,7 @@ fn fallback_icon() -> Response {
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::CACHE_CONTROL, "private, no-store"),
         ],
-        include_str!("../frontend/src/favicon.svg"),
+        include_str!("../frontend/src/globe.svg"),
     )
         .into_response()
 }
@@ -434,7 +434,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cached_miss_returns_shield_without_a_lookup() {
+    async fn cached_miss_returns_globe_without_a_lookup() {
         let mut config = Config::default();
         config.sites.push(
             serde_json::from_str(

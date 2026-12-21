@@ -146,7 +146,9 @@ pub async fn validate_config(
         Err(_) => return bad(),
     };
     // Mirror the fields accepted by the whole-configuration save handler.
-    let mut sites = Vec::with_capacity(update.sites.len());
+    // Requests are body-size limited by Axum. Keep the initial allocation small
+    // even when a valid request contains many services; the vector can grow.
+    let mut sites = Vec::with_capacity(update.sites.len().min(256));
     for site in &update.sites {
         let id = if site.id.is_empty() {
             let Ok(id) = crate::config::new_site_id() else {
@@ -477,6 +479,19 @@ mod tests {
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let value: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["errors"][0]["field"], "sites[0].url");
+    }
+
+    #[tokio::test]
+    async fn whole_config_validation_accepts_more_services_than_initial_capacity() {
+        let sites: Vec<_> = (0..300)
+            .map(|i| json!({"id":format!("service-{i}"),"name":"Service","url":"https://example.com","category":"","tags":[]}))
+            .collect();
+        let update =
+            serde_json::from_value(json!({"site_name":"Dashboard","sites":sites})).unwrap();
+        assert_eq!(
+            validate_config(Ok(Json(update))).await.status(),
+            StatusCode::OK
+        );
     }
     use axum::{Router, routing::get};
     use std::{collections::HashMap, sync::RwLock};

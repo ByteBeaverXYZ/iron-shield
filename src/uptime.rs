@@ -302,6 +302,23 @@ pub struct ManualChecks {
     pub running: std::sync::atomic::AtomicBool,
 }
 
+struct RunningGuard(Arc<ManualChecks>);
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        let active = self.0.active.lock();
+        let pending = self.0.pending.lock();
+        self.0
+            .running
+            .store(false, std::sync::atomic::Ordering::Release);
+        if let Ok(mut active) = active {
+            active.clear();
+        }
+        if let Ok(mut pending) = pending {
+            pending.clear();
+        }
+    }
+}
+
 pub fn start_monitoring(state: &Arc<UptimeState>) -> tokio::task::JoinHandle<()> {
     start_monitoring_with_requests(state, Arc::new(ManualChecks::default()))
 }
@@ -353,16 +370,9 @@ pub fn start_monitoring_with_requests(
 
     // Spawn a task to periodically check sites and send updates
     let shutdown_token_for_task = shutdown_token.clone();
+    let guard = RunningGuard(Arc::clone(&requests));
     tokio::spawn(async move {
-        struct RunningGuard(Arc<ManualChecks>);
-        impl Drop for RunningGuard {
-            fn drop(&mut self) {
-                self.0
-                    .running
-                    .store(false, std::sync::atomic::Ordering::Release);
-            }
-        }
-        let _guard = RunningGuard(Arc::clone(&requests));
+        let _guard = guard;
         info!("Starting uptime monitoring service");
 
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
@@ -405,21 +415,14 @@ pub fn start_monitoring_with_requests(
                 let _ = tx.send(changed);
             }
             let now = Instant::now();
-            let requested = requests
-                .pending
-                .lock()
-                .map(|mut pending| std::mem::take(&mut *pending))
-                .unwrap_or_default();
-
-            let sites_snapshot = {
-                match config.read() {
-                    Ok(guard) => guard.sites.clone(),
-                    Err(e) => {
-                        error!("Failed to acquire config read lock: {e}");
-                        continue;
-                    }
+            let config_guard = match config.read() {
+                Ok(guard) => guard,
+                Err(e) => {
+                    error!("Failed to acquire config read lock: {e}");
+                    continue;
                 }
             };
+            let sites_snapshot = config_guard.sites.clone();
 
             last_check_times
                 .retain(|site_name, _| sites_snapshot.iter().any(|site| site.id == *site_name));
@@ -467,6 +470,12 @@ pub fn start_monitoring_with_requests(
             }
 
             let mut sites_due = Vec::new();
+            let (Ok(mut active), Ok(mut pending)) =
+                (requests.active.lock(), requests.pending.lock())
+            else {
+                continue;
+            };
+            let requested = std::mem::take(&mut *pending);
             for site in &sites_snapshot {
                 if site.launcher_only
                     || site.disabled
@@ -490,14 +499,15 @@ pub fn start_monitoring_with_requests(
                     };
 
                 if should_check {
-                    if let Ok(mut active) = requests.active.lock() {
-                        active.insert(site.id.clone());
-                    }
+                    active.insert(site.id.clone());
                     last_check_times
                         .insert(site.id.clone(), (site.probe_target().to_string(), now));
                     sites_due.push(site.clone());
                 }
             }
+            drop(pending);
+            drop(active);
+            drop(config_guard);
 
             if sites_due.is_empty() {
                 continue;

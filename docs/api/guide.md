@@ -14,9 +14,9 @@ Documentation is public. All management reads and writes require `Authorization:
 - `GET /api/v1/nebula/inventory`: inventory freshness, running state, and last attempt and success timestamps in Unix seconds. The most recent failure is a sanitized error category. The state is in memory.
 - `GET /api/v1/nebula/hosts/{id}/visibility`: preview the current visibility policy for a host in a fresh inventory, including blocked hosts. Returns 404 for an unknown host and 503 when inventory is unavailable or stale.
 - `GET /api/v1/services/{id}/status`: current monitoring status and retained history.
-- `POST /api/v1/services/{id}/check`: queue an immediate check; returns 202, 404 if absent, or 409 for disabled or launcher-only services. Repeated requests are coalesced and use the normal scheduler and history.
+- `POST /api/v1/services/{id}/check`: queue an immediate check; returns 202, 404 if absent, 409 for disabled or launcher-only services, or 503 when monitoring is unavailable or shutting down. Requests while a check is queued or running are coalesced. Acceptance is best effort, not a completion guarantee; inspect service status for results. A queued check uses the configuration available when scheduled and is discarded if the service is absent, disabled, or launcher-only. A running result is discarded if the service is removed, disabled, made launcher-only, or retargeted. Shutdown discards queued work and stops running checks; requests are not resumed after restart.
 - `POST /api/v1/validate/config`: validate a complete configuration without saving.
-- `POST /api/v1/validate/services`: validate a service creation without saving.
+- `POST /api/v1/validate/services`: validate a service creation without saving; an existing service ID returns 409.
 - `POST /api/v1/validate/services/{id}`: validate a partial update against the current service without saving. Validation responses contain a `valid` flag and a list of field errors.
 - `GET /api/v1/settings`: global settings (`site_name`, `opentelemetry_endpoint`).
 - `PATCH /api/v1/settings`: modify supplied global fields.
@@ -39,3 +39,5 @@ curl -X PATCH -H "Authorization: Bearer $IRON_SETTINGS_TOKEN" -H 'Content-Type: 
 ```
 
 Creation returns 201, reads and updates 200, and deletion 204. Error responses can be JSON, plain text, or empty depending on the endpoint; callers should use the HTTP status rather than assuming a JSON body. Successful changes persist in the original JSON5 or TOML format and apply immediately; comments and formatting may be rewritten. Simultaneous API and external file edits are last-write-wins. The application keeps the last valid configuration if a watched file fails to reload.
+
+Validation reflects the current configuration without saving. A later write can still fail if configuration changes in between or persistence fails.

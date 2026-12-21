@@ -620,6 +620,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Service ID already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationResult"
+                }
+              }
+            }
           }
         },
         "requestBody": {

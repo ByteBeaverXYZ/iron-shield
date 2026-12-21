@@ -174,17 +174,20 @@ async fn check_service(
         )
             .into_response();
     }
-    if requests
-        .active
-        .lock()
-        .is_ok_and(|active| active.contains(&id))
-    {
-        return axum::http::StatusCode::ACCEPTED.into_response();
-    }
+    let Ok(active) = requests.active.lock() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let Ok(mut pending) = requests.pending.lock() else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    pending.insert(id);
+    if state.shutdown_token.is_cancelled()
+        || !requests.running.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !active.contains(&id) {
+        pending.insert(id);
+    }
     axum::http::StatusCode::ACCEPTED.into_response()
 }
 
@@ -944,6 +947,58 @@ mod tests {
         .await;
         assert_eq!(
             response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_check_requests_coalesce_concurrently_and_shutdown_clears_queue() {
+        use std::sync::atomic::Ordering;
+        let mut config = crate::config::Config::default();
+        config.sites = vec![serde_json::from_value(serde_json::json!({"id":"service","name":"Service","url":"https://example.com","tags":[]})).unwrap()];
+        let state = Arc::new(UptimeState {
+            config: Arc::new(RwLock::new(config)),
+            history: Arc::new(RwLock::new(HashMap::new())),
+            latest_results: RwLock::new(HashMap::new()),
+            config_file_path: PathBuf::new(),
+            shutdown_events: broadcast::channel(1).0,
+            updates: broadcast::channel(1).0,
+            shutdown_token: CancellationToken::new(),
+        });
+        let requests = Arc::new(crate::uptime::ManualChecks::default());
+        requests.running.store(true, Ordering::Release);
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..32 {
+            let state = state.clone();
+            let requests = requests.clone();
+            tasks.spawn(async move {
+                check_service(
+                    State(state),
+                    axum::Extension(requests),
+                    axum::extract::Path("service".into()),
+                )
+                .await
+                .status()
+            });
+        }
+        while let Some(result) = tasks.join_next().await {
+            assert_eq!(result.unwrap(), axum::http::StatusCode::ACCEPTED);
+        }
+        assert_eq!(requests.pending.lock().unwrap().len(), 1);
+        let worker = crate::uptime::start_monitoring_with_requests(&state, requests.clone());
+        state.shutdown_token.cancel();
+        worker.await.unwrap();
+        assert!(requests.pending.lock().unwrap().is_empty());
+        assert!(requests.active.lock().unwrap().is_empty());
+        assert!(!requests.running.load(Ordering::Acquire));
+        assert_eq!(
+            check_service(
+                State(state),
+                axum::Extension(requests),
+                axum::extract::Path("service".into())
+            )
+            .await
+            .status(),
             axum::http::StatusCode::SERVICE_UNAVAILABLE
         );
     }

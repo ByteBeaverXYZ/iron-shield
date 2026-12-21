@@ -197,6 +197,9 @@ pub async fn validate_create(
     let Ok(config) = state.config.read() else {
         return internal();
     };
+    if config.sites.iter().any(|existing| existing.id == site.id) {
+        return (StatusCode::CONFLICT, Json(json!({"valid":false,"error":"Service ID already exists", "errors":[{"field":"id","message":"already exists"}]}))).into_response();
+    }
     let mut config = config.clone();
     config.sites.push(site);
     validation_response(&config)
@@ -466,6 +469,58 @@ mod tests {
     use std::{collections::HashMap, sync::RwLock};
     use tokio::sync::broadcast;
     use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn validation_matches_service_writes_for_conflicts_and_bad_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json5");
+        std::fs::write(
+            &path,
+            "{site_name:'test',sites:[{id:'one',name:'One',url:'https://example.com',tags:[]}]}",
+        )
+        .unwrap();
+        let state = Arc::new(UptimeState {
+            config: Arc::new(RwLock::new(Config::load(&path).unwrap())),
+            history: Arc::new(RwLock::new(HashMap::new())),
+            latest_results: RwLock::new(HashMap::new()),
+            config_file_path: path,
+            shutdown_events: broadcast::channel(1).0,
+            updates: broadcast::channel(1).0,
+            shutdown_token: CancellationToken::new(),
+        });
+        for body in [
+            json!({"id":"one","name":"One","url":"https://example.com","tags":[]}),
+            json!({"id":"two","name":12,"url":"https://example.com","tags":[]}),
+            json!({"unknown":true}),
+            json!([]),
+        ] {
+            let validated = validate_create(State(state.clone()), Ok(Json(body.clone())))
+                .await
+                .status();
+            let written = create_service(State(state.clone()), Ok(Json(body)))
+                .await
+                .status();
+            assert_eq!(validated, written);
+        }
+        for (id, body) in [
+            ("missing", json!({"name":"Test"})),
+            ("one", json!({"id":"new"})),
+            ("one", json!({"url":12})),
+            ("one", json!({"name":""})),
+        ] {
+            let validated = validate_update(
+                State(state.clone()),
+                Path(id.into()),
+                Ok(Json(body.clone())),
+            )
+            .await
+            .status();
+            let written = patch_service(State(state.clone()), Path(id.into()), Ok(Json(body)))
+                .await
+                .status();
+            assert_eq!(validated, written);
+        }
+    }
 
     #[tokio::test]
     async fn service_crud_preserves_fields_and_rejects_invalid_updates() {

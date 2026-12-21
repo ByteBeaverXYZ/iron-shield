@@ -360,6 +360,28 @@
           }
         }
       }
+    },
+    "/api/nebula/inventory/refresh": {
+      "post": {
+        "summary": "Request a Defined Networking host inventory refresh",
+        "description": "Queues an asynchronous refresh. Repeated requests may be coalesced; 202 does not indicate that the refresh succeeded. The last successful inventory remains in use on failure.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Refresh queued or already pending"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "503": {
+            "description": "Nebula inventory is disabled or its worker is unavailable"
+          }
+        }
+      }
     }
   },
   "components": {

@@ -58,6 +58,28 @@ async fn settings_auth(
     }
 }
 
+async fn refresh_nebula_inventory(
+    axum::Extension(refresh): axum::Extension<Option<tokio::sync::mpsc::Sender<()>>>,
+) -> Response {
+    let Some(refresh) = refresh else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error":"Nebula inventory is not enabled"})),
+        )
+            .into_response();
+    };
+    match refresh.try_send(()) {
+        Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Full(())) => {
+            axum::http::StatusCode::ACCEPTED.into_response()
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error":"Nebula inventory worker is unavailable"})),
+        )
+            .into_response(),
+    }
+}
+
 async fn topcoat_peer(mut request: Request, next: Next) -> Response {
     if let Some(axum::extract::ConnectInfo(peer)) = request
         .extensions()
@@ -217,6 +239,8 @@ pub async fn run(
     let inventory = Arc::new(crate::nebula::Inventory::new(
         std::time::Duration::from_secs(freshness),
     ));
+    let (refresh_sender, refresh_receiver) = tokio::sync::mpsc::channel(1);
+    let refresh_sender = nebula.as_ref().map(|_| refresh_sender);
 
     let icon_routes = Router::new()
         .route("/icons/{site_id}", get(icon))
@@ -339,6 +363,13 @@ pub async fn run(
                 )),
         )
         .route(
+            "/api/nebula/inventory/refresh",
+            post(refresh_nebula_inventory).route_layer(middleware::from_fn_with_state(
+                Arc::clone(&uptime_state),
+                settings_auth,
+            )),
+        )
+        .route(
             "/api/config",
             post(save_config).route_layer(middleware::from_fn_with_state(
                 Arc::clone(&uptime_state),
@@ -347,6 +378,7 @@ pub async fn run(
         )
         .route("/api/telemetry/click", post(track_site_click))
         .layer(axum::Extension(usage.clone()))
+        .layer(axum::Extension(refresh_sender))
         .route("/uptime", get(crate::uptime::filtered_uptime_stream))
         .fallback_service(TowerService::new(crate::index::dashboard_with_inventory(
             Arc::clone(&uptime_state),
@@ -389,6 +421,7 @@ pub async fn run(
             network,
             std::time::Duration::from_secs(300),
             cancel_token.clone(),
+            refresh_receiver,
         )
     });
     let metrics = crate::telemetry::start_uptime_metrics(&uptime_state);
@@ -482,6 +515,67 @@ async fn shutdown_signal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn inventory_refresh_requires_auth_and_coalesces_requests() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("settings-token"), "secret").unwrap();
+        let state = Arc::new(UptimeState {
+            config: Arc::new(RwLock::new(crate::config::Config::default())),
+            history: Arc::new(RwLock::new(HashMap::new())),
+            latest_results: RwLock::new(HashMap::new()),
+            config_file_path: directory.path().join("config.json5"),
+            shutdown_events: broadcast::channel(1).0,
+            updates: broadcast::channel(1).0,
+            shutdown_token: CancellationToken::new(),
+        });
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let app = Router::new()
+            .route(
+                "/api/nebula/inventory/refresh",
+                post(refresh_nebula_inventory),
+            )
+            .route_layer(middleware::from_fn_with_state(state, settings_auth))
+            .layer(axum::Extension(Some(sender)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/api/nebula/inventory/refresh",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        assert_eq!(
+            client.post(&url).send().await.unwrap().status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+        assert!(receiver.try_recv().is_err());
+        for _ in 0..2 {
+            assert_eq!(
+                client
+                    .post(&url)
+                    .bearer_auth("secret")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                axum::http::StatusCode::ACCEPTED
+            );
+        }
+        assert_eq!(receiver.try_recv(), Ok(()));
+        assert!(receiver.try_recv().is_err());
+        drop(receiver);
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth("secret")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        server.abort();
+    }
 
     #[tokio::test]
     async fn settings_auth_follows_token_changes() {

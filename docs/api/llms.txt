@@ -6,3 +6,4 @@ Iron Shield is a self-hosted launcher and uptime dashboard.
 - OpenAPI specification: /openapi.json
 
 Management endpoints require Authorization: Bearer <token>. The operator sets the token in the settings-token file. Never put tokens in URLs or logs. The launcher visibility groups are presentation filters, not access controls.
+POST /api/nebula/inventory/refresh queues an asynchronous Defined Networking host inventory refresh; 202 means queued or already pending, not completed. It returns 503 when the integration or worker is unavailable.

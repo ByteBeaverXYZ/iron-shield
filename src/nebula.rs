@@ -206,6 +206,7 @@ pub fn start(
     network: String,
     interval: Duration,
     shutdown: CancellationToken,
+    mut refresh: tokio::sync::mpsc::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let Ok(client) = reqwest::Client::builder()
@@ -222,7 +223,7 @@ pub fn start(
                 Ok(()) => tracing::debug!("Nebula inventory refreshed"),
                 Err(error) => tracing::warn!(%error, "Nebula inventory refresh failed"),
             }
-            tokio::select! { () = shutdown.cancelled() => break, () = tokio::time::sleep(interval) => {} }
+            tokio::select! { () = shutdown.cancelled() => break, () = tokio::time::sleep(interval) => {}, Some(()) = refresh.recv() => {} }
         }
     })
 }

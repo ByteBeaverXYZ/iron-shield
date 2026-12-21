@@ -678,6 +678,55 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn manual_check_requests_coalesce_and_reject_when_worker_stops() {
+        use std::sync::atomic::Ordering;
+        let mut config = crate::config::Config::default();
+        config.sites = vec![serde_json::from_value(serde_json::json!({"id":"service","name":"Service","url":"https://example.com","tags":[]})).unwrap()];
+        let state = Arc::new(UptimeState {
+            config: Arc::new(RwLock::new(config)),
+            history: Arc::new(RwLock::new(HashMap::new())),
+            latest_results: RwLock::new(HashMap::new()),
+            config_file_path: PathBuf::new(),
+            shutdown_events: broadcast::channel(1).0,
+            updates: broadcast::channel(1).0,
+            shutdown_token: CancellationToken::new(),
+        });
+        let requests = Arc::new(crate::uptime::ManualChecks::default());
+        requests.running.store(true, Ordering::Release);
+        for _ in 0..2 {
+            let response = check_service(
+                State(Arc::clone(&state)),
+                axum::Extension(Arc::clone(&requests)),
+                axum::extract::Path("service".into()),
+            )
+            .await;
+            assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+        }
+        assert_eq!(requests.pending.lock().unwrap().len(), 1);
+        requests.pending.lock().unwrap().clear();
+        requests.active.lock().unwrap().insert("service".into());
+        let response = check_service(
+            State(Arc::clone(&state)),
+            axum::Extension(Arc::clone(&requests)),
+            axum::extract::Path("service".into()),
+        )
+        .await;
+        assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+        assert!(requests.pending.lock().unwrap().is_empty());
+        requests.running.store(false, Ordering::Release);
+        let response = check_service(
+            State(state),
+            axum::Extension(requests),
+            axum::extract::Path("service".into()),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
     async fn preview_uses_current_visibility_policy_for_blocked_and_known_hosts() {
         use http_body_util::BodyExt;
         let mut config = crate::config::Config::default();

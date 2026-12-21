@@ -143,7 +143,11 @@ pub async fn validate_config(
         Ok(update) => update,
         Err(error) => return invalid_json(&error),
     };
-    let mut normalized = body;
+    // The legacy save handler accepts ConfigUpdate and ignores fields outside
+    // that schema. Validate the same representation that it will actually save.
+    let Ok(mut normalized) = serde_json::to_value(&update) else {
+        return internal();
+    };
     if let Some(sites) = normalized.get_mut("sites").and_then(Value::as_array_mut) {
         for site in sites.iter_mut() {
             if let Some(object) = site.as_object_mut() {

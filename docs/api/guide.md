@@ -1,5 +1,11 @@
 # Iron Shield management API
 
+## Breaking change: versioned URLs
+
+The former unversioned `/api/...` endpoints have been removed. Update clients to use the corresponding `/api/v1/...` URLs, including the documentation, OpenAPI, configuration, services, settings, inventory refresh, and telemetry routes. The former `/uptime` stream is now `/api/v1/uptime`. The old URLs do not redirect. `/health` and `/ready` remain public and unversioned.
+
+Visibility filtering is a presentation feature, not an authorization boundary. Unknown or blocked peers, and peers whose inventory is unavailable or stale, see all services. Other routes are not comprehensively protected by access groups. Do not rely on access groups to restrict access to services or their metadata.
+
 Documentation is public. All management reads and writes require `Authorization: Bearer <token>`; `/api/v1/telemetry/click` is not a management endpoint. The token file defaults to `settings-token` beside the main configuration file; `IRON_SETTINGS_TOKEN_FILE` overrides its path. Trimmed file contents are used on each request, so file edits and atomic replacements take effect immediately. Missing, unreadable, or empty files disable management; configure restrictive filesystem permissions and do not commit the token. A legacy `settings_token` in the main config is ignored: move its value into the token file. The dashboard warning can be hidden with `IRON_HIDE_SETTINGS_TOKEN_WARNING=true`.
 
 ## Operations
@@ -32,4 +38,4 @@ curl -X POST -H "Authorization: Bearer $IRON_SETTINGS_TOKEN" -H 'Content-Type: a
 curl -X PATCH -H "Authorization: Bearer $IRON_SETTINGS_TOKEN" -H 'Content-Type: application/json' -d '{"short_label":"Search"}' http://localhost:3000/api/v1/services/google
 ```
 
-Creation returns 201, reads and updates 200, and deletion 204. Errors use `{"error":"..."}` and status 400, 401, 404, 409, or 500. Successful changes persist in the original JSON5 or TOML format and apply immediately; comments and formatting may be rewritten. Simultaneous API and external file edits are last-write-wins. The application keeps the last valid configuration if a watched file fails to reload.
+Creation returns 201, reads and updates 200, and deletion 204. Error responses can be JSON, plain text, or empty depending on the endpoint; callers should use the HTTP status rather than assuming a JSON body. Successful changes persist in the original JSON5 or TOML format and apply immediately; comments and formatting may be rewritten. Simultaneous API and external file edits are last-write-wins. The application keeps the last valid configuration if a watched file fails to reload.

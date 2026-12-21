@@ -221,6 +221,138 @@ async fn test_server_starts_and_serves_index() {
         );
     }
 
+    // Compare validation decisions with real writes against the running server.
+    for (body, expected) in [
+        (
+            serde_json::json!({"id":"new", "name":"New", "url":"https://example.com", "tags":[]}),
+            true,
+        ),
+        (
+            serde_json::json!({"id":"bad", "name":"", "url":"invalid", "tags":[]}),
+            false,
+        ),
+        (
+            serde_json::json!({"id":"wrong-type", "name":5, "url":"https://example.com", "tags":[]}),
+            false,
+        ),
+    ] {
+        let validation = client
+            .post(format!("{server_address}/api/v1/validate/services"))
+            .bearer_auth("test-token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let write = client
+            .post(format!("{server_address}/api/v1/services"))
+            .bearer_auth("test-token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            validation.status().is_success(),
+            expected,
+            "validate create: {body}"
+        );
+        assert_eq!(write.status().is_success(), expected, "create: {body}");
+    }
+    for (body, expected) in [
+        (serde_json::json!({"name":"Updated"}), true),
+        (serde_json::json!({"url":"not a URL"}), false),
+        (serde_json::json!({"name":true}), false),
+        (serde_json::json!({"id":"renamed"}), false),
+    ] {
+        let validation = client
+            .post(format!("{server_address}/api/v1/validate/services/example"))
+            .bearer_auth("test-token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let write = client
+            .patch(format!("{server_address}/api/v1/services/example"))
+            .bearer_auth("test-token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            validation.status().is_success(),
+            expected,
+            "validate update: {body}"
+        );
+        assert_eq!(write.status().is_success(), expected, "update: {body}");
+    }
+    for (body, expected) in [
+        (
+            serde_json::json!({"site_name":"Replacement", "sites":[]}),
+            true,
+        ),
+        (
+            serde_json::json!({"site_name":"Replacement", "sites":[{"id":"example", "name":"Example", "url":"https://example.com", "category":"", "tags":[], "access_groups":42}]}),
+            true,
+        ),
+        (serde_json::json!({"site_name":"", "sites":[]}), false),
+        (serde_json::json!({"site_name":false, "sites":[]}), false),
+    ] {
+        let validation = client
+            .post(format!("{server_address}/api/v1/validate/config"))
+            .bearer_auth("test-token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let write = client
+            .post(format!("{server_address}/api/v1/config"))
+            .bearer_auth("test-token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            validation.status().is_success(),
+            expected,
+            "validate config: {body}"
+        );
+        assert_eq!(write.status().is_success(), expected, "save config: {body}");
+    }
+    for (validation_path, write_path, method) in [
+        (
+            "/api/v1/validate/services",
+            "/api/v1/services",
+            reqwest::Method::POST,
+        ),
+        (
+            "/api/v1/validate/services/example",
+            "/api/v1/services/example",
+            reqwest::Method::PATCH,
+        ),
+        (
+            "/api/v1/validate/config",
+            "/api/v1/config",
+            reqwest::Method::POST,
+        ),
+    ] {
+        for (path, method) in [
+            (validation_path, reqwest::Method::POST),
+            (write_path, method),
+        ] {
+            let response = client
+                .request(method, format!("{server_address}{path}"))
+                .bearer_auth("test-token")
+                .header("content-type", "application/json")
+                .body("{")
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                response.status().is_client_error(),
+                "malformed JSON: {path}"
+            );
+        }
+    }
+
     // Trigger graceful shutdown
     cancel_token.cancel();
 

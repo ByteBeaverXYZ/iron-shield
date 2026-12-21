@@ -17,7 +17,7 @@ Documentation is public. All management reads and writes require `Authorization:
 - `POST /api/v1/services/{id}/check`: queue an immediate check; returns 202, 404 if absent, 409 for disabled or launcher-only services, or 503 when monitoring is unavailable or shutting down. Requests while a check is queued or running are coalesced. Acceptance is best effort, not a completion guarantee; inspect service status for results. A queued check uses the configuration available when scheduled and is discarded if the service is absent, disabled, or launcher-only. A running result is discarded if the service is removed, disabled, made launcher-only, or retargeted. Shutdown discards queued work and stops running checks; requests are not resumed after restart.
 - `POST /api/v1/validate/config`: validate a complete configuration without saving.
 - `POST /api/v1/validate/services`: validate a service creation without saving; an existing service ID returns 409.
-- `POST /api/v1/validate/services/{id}`: validate a partial update against the current service without saving. Validation responses contain a `valid` flag and a list of field errors.
+- `POST /api/v1/validate/services/{id}`: validate a partial update against the current service without saving. Validation results include a `valid` flag and field errors; other errors, such as an unknown service, may use a different response body.
 - `GET /api/v1/settings`: global settings (`site_name`, `opentelemetry_endpoint`).
 - `PATCH /api/v1/settings`: modify supplied global fields.
 - `GET /api/v1/services`: list services.

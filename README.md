@@ -13,7 +13,7 @@ JavaScript enabled in the browser and WebSocket upgrades through the proxy.
 See [why we chose Topcoat](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.05%20ADR%200005%20-%20Build%20a%20live%20dashboard%20with%20Topcoat.md) and the
 [benchmark results](docs/20-29%20Maintain%20Iron%20Shield/22%20Performance/22.01%20Compare%20dashboard%20costs.md) for measurements and limits.
 
-Iron Shield watches the JSON5 configuration file for changes while it runs.
+Iron Shield watches its JSON5 or TOML configuration for changes while it runs.
 
 ## What it does today
 
@@ -67,8 +67,11 @@ Do not commit `config.json5`; it may contain internal service URLs.
   the monitor; update them in the configuration before saving settings.
 - `disabled` — skips uptime monitoring while retaining the launcher link.
 
-The dashboard watches its configuration file for changes. To save changes through
-`POST /api/v1/config`, mount the configuration file with write access.
+The dashboard watches its configuration file for changes. To save configuration
+through the management API in a container, mount a writable directory containing
+the configuration. The settings and services endpoints use atomic replacement,
+which requires write access to the parent directory and cannot replace a file
+mounted directly as a bind mount.
 
 Configuration can also be supplied as TOML by passing a `.toml` file as the
 second command-line argument. The configuration API saves in the original format.
@@ -116,22 +119,25 @@ For container development:
 
 ```sh
 docker build -t iron-shield .
+mkdir -p iron-shield-data
+cp config.example.json5 iron-shield-data/config.json5
 docker run --rm -p 3000:3000 \
-  -v "$PWD/config.json5:/app/config.json5" \
-  iron-shield
+  -v "$PWD/iron-shield-data:/app/data" \
+  iron-shield ./iron_shield 3000 /app/data/config.json5
 ```
+
+Place a `settings-token` file in `iron-shield-data` to enable management, and
+protect that directory and its contents. Use a read-only mount if API writes
+are not needed.
 
 ## Project docs
 
 - [00.00 JDex — find a guide by task](docs/00%20System%20Management/00%20JDex/00.00%20JDex.md)
-- [11.01 Build and run the dashboard](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.01%20Build%20and%20run%20the%20dashboard.md)
-- [11.02 Prepare a deployment](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.02%20Prepare%20a%20deployment.md)
-- [21.05 Understand the Topcoat decision](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.05%20ADR%200005%20-%20Build%20a%20live%20dashboard%20with%20Topcoat.md)
-- [21.06 Understand the icon service decision](docs/20-29%20Maintain%20Iron%20Shield/21%20Architecture%20decisions/21.06%20ADR%200006%20-%20Serve%20service%20icons%20safely.md)
-- [22.01 Compare dashboard costs](docs/20-29%20Maintain%20Iron%20Shield/22%20Performance/22.01%20Compare%20dashboard%20costs.md)
-- [23.01 Plan the next release](docs/20-29%20Maintain%20Iron%20Shield/23%20Planning/23.01%20Plan%20the%20next%20release.md)
-- [Current terminology](CONTEXT.md)
-- [Near-term work](TODO.md)
+- [Build and deployment](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.01%20Build%20and%20run%20the%20dashboard.md)
+- [Deployment checklist](docs/10-19%20Run%20Iron%20Shield/11%20Build%20and%20deploy/11.02%20Prepare%20a%20deployment.md)
+- [Management API](docs/api/guide.md)
+- [Release roadmap and remaining verification](docs/20-29%20Maintain%20Iron%20Shield/23%20Planning/23.01%20Plan%20the%20next%20release.md)
+- [Terminology](CONTEXT.md)
 
 ## Monitoring results
 
@@ -142,13 +148,6 @@ Failures are classified as timeout, connection, HTTP status, or other, without
 storing raw error messages. Each sample records its completion time. In-memory
 history retains at most 50 entries and seven days; it resets when the server
 restarts. Uptime percentages use retained completed checks only.
-
-## Direction
-
-Iron Shield deliberately keeps monitoring state in memory and delegates
-long-term observability retention to an OpenTelemetry Collector. Bounded monitoring, TOML support and the icon service are implemented. Planned
-work includes optional Managed Nebula tag-based visibility. See the implementation roadmap for phase
-acceptance criteria and release gates.
 
 ## Security notes
 

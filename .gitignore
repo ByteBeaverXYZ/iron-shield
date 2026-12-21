@@ -1,4 +1,6 @@
 /target
 config.json5
+settings-token
+iron-shield-data/
 frontend/dist
 frontend/node_modules

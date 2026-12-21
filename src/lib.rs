@@ -122,3 +122,6 @@ pub mod telemetry;
 /// Contains common utility functions used throughout the application, such as time
 /// formatting utilities that are used for displaying current time on the dashboard.
 pub mod utils;
+
+#[cfg(feature = "browser-tests")]
+use playwright as _;

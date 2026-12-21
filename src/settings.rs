@@ -297,6 +297,7 @@ pub struct SiteUpdate {
 /// let app = Router::new()
 ///     .route("/api/v1/config", post(save_config));
 /// ```
+#[allow(clippy::too_many_lines)]
 pub async fn save_config(
     State(state): State<Arc<UptimeState>>,
     Json(payload): Json<ConfigUpdate>,

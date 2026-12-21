@@ -564,7 +564,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let json = dir.path().join("config.json5");
         let toml = dir.path().join("config.toml");
-        std::fs::write(&json, r#"{ sites: [{ id: 'docs', name: 'Docs', url: 'https://example.com', tags: [], launcher_only: true, section: 'Work', pinned: true, order: 2, short_label: 'D', aliases: ['manual'] }] }"#).unwrap();
+        std::fs::write(&json, r"{ sites: [{ id: 'docs', name: 'Docs', url: 'https://example.com', tags: [], launcher_only: true, section: 'Work', pinned: true, order: 2, short_label: 'D', aliases: ['manual'] }] }").unwrap();
         std::fs::write(&toml, "[[sites]]\nid = 'docs'\nname = 'Docs'\nurl = 'https://example.com'\ntags = []\nlauncher_only = true\nsection = 'Work'\npinned = true\norder = 2\nshort_label = 'D'\naliases = ['manual']\n").unwrap();
         let a = Config::load(&json).unwrap();
         let b = Config::load(&toml).unwrap();

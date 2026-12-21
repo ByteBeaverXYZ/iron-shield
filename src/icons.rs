@@ -81,6 +81,7 @@ fn fallback_icon() -> Response {
         .into_response()
 }
 /// Serve icons only for configured service IDs.
+#[allow(clippy::too_many_lines)]
 pub async fn icon(State(state): State<Arc<IconState>>, Path(id): Path<String>) -> Response {
     let site = state
         .config
@@ -99,13 +100,12 @@ pub async fn icon(State(state): State<Arc<IconState>>, Path(id): Path<String>) -
                 .read_to_end(&mut bytes)
                 .is_ok()
                 && bytes.len() <= MAX_ICON_BYTES
+                && let Some(content_type) = image_type(&bytes)
             {
-                if let Some(content_type) = image_type(&bytes) {
-                    return response(&Icon {
-                        content_type: content_type.into(),
-                        bytes,
-                    });
-                }
+                return response(&Icon {
+                    content_type: content_type.into(),
+                    bytes,
+                });
             }
         }
         return fallback_icon();
@@ -173,14 +173,13 @@ pub async fn icon(State(state): State<Arc<IconState>>, Path(id): Path<String>) -
             entry
         };
         let mut cache = state.cache.lock().await;
-        if cache.len() >= MAX_CACHE_ENTRIES {
-            if let Some(oldest) = cache
+        if cache.len() >= MAX_CACHE_ENTRIES
+            && let Some(oldest) = cache
                 .iter()
                 .min_by_key(|(_, value)| value.expires)
                 .map(|(key, _)| key.clone())
-            {
-                cache.remove(&oldest);
-            }
+        {
+            cache.remove(&oldest);
         }
         cache.insert(key.clone(), entry);
         drop(cache);
@@ -380,16 +379,15 @@ async fn persist_entry(path: &std::path::Path, key: &str, entry: &Entry) {
     while let Ok(Some(file)) = dir.next_entry().await {
         if file.file_name().to_string_lossy().starts_with("icon-")
             && file.path().extension().is_some_and(|ext| ext == "json")
+            && let Ok(metadata) = file.metadata().await
         {
-            if let Ok(metadata) = file.metadata().await {
-                if metadata.is_file() && metadata.len() > MAX_DISK_ENTRY_BYTES {
-                    let _ = tokio::fs::remove_file(file.path()).await;
-                } else if metadata.is_file() {
-                    files.push((
-                        metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                        file.path(),
-                    ));
-                }
+            if metadata.is_file() && metadata.len() > MAX_DISK_ENTRY_BYTES {
+                let _ = tokio::fs::remove_file(file.path()).await;
+            } else if metadata.is_file() {
+                files.push((
+                    metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    file.path(),
+                ));
             }
         }
     }
@@ -560,6 +558,7 @@ mod tests {
     #[tokio::test]
     async fn discovery_success_is_cached_and_skips_favicon_fallback() {
         use axum::{Router, routing::get};
+        use http_body_util::BodyExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgba8(1, 1)
@@ -606,7 +605,6 @@ mod tests {
         .unwrap();
         let result = icon(State(state), Path("test".into())).await;
         assert_eq!(result.headers()[header::CONTENT_TYPE], "image/png");
-        use http_body_util::BodyExt;
         assert_eq!(
             result
                 .into_body()

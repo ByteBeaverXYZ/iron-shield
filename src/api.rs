@@ -150,17 +150,16 @@ pub async fn validate_config(
     };
     if let Some(sites) = normalized.get_mut("sites").and_then(Value::as_array_mut) {
         for site in sites.iter_mut() {
-            if let Some(object) = site.as_object_mut() {
-                if object
+            if let Some(object) = site.as_object_mut()
+                && object
                     .get("id")
                     .and_then(Value::as_str)
                     .is_none_or(str::is_empty)
-                {
-                    let Ok(id) = crate::config::new_site_id() else {
-                        return internal();
-                    };
-                    object.insert("id".into(), json!(id));
-                }
+            {
+                let Ok(id) = crate::config::new_site_id() else {
+                    return internal();
+                };
+                object.insert("id".into(), json!(id));
             }
         }
     }
@@ -226,7 +225,10 @@ pub async fn validate_update(
     let Ok(mut value) = serde_json::to_value(&*site) else {
         return internal();
     };
-    value.as_object_mut().unwrap().extend(patch);
+    let Some(object) = value.as_object_mut() else {
+        return internal();
+    };
+    object.extend(patch);
     let updated = match serde_json::from_value::<Site>(value) {
         Ok(site) => site,
         Err(error) => return invalid_json(&error),
@@ -234,18 +236,21 @@ pub async fn validate_update(
     *site = updated;
     validation_response(&config)
 }
-fn body_object(body: Value, fields: &[&str]) -> Result<serde_json::Map<String, Value>, Response> {
-    let Some(body) = body.as_object() else {
-        return Err(bad());
+fn body_object(
+    body: Value,
+    fields: &[&str],
+) -> Result<serde_json::Map<String, Value>, Box<Response>> {
+    let Value::Object(body) = body else {
+        return Err(Box::new(bad()));
     };
     if body.keys().any(|key| !fields.contains(&key.as_str())) {
-        return Err(bad());
+        return Err(Box::new(bad()));
     }
-    Ok(body.clone())
+    Ok(body)
 }
-fn persist(state: &UptimeState, config: &Config) -> Result<(), Response> {
+fn persist(state: &UptimeState, config: &Config) -> Result<(), Box<Response>> {
     if !valid(config) {
-        return Err(validation_response(config));
+        return Err(Box::new(validation_response(config)));
     }
     let path = &state.config_file_path;
     let contents = if path.extension().is_some_and(|ext| ext == "toml") {
@@ -271,13 +276,13 @@ fn persist(state: &UptimeState, config: &Config) -> Result<(), Response> {
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
-        return Err(internal());
+        return Err(Box::new(internal()));
     }
     Ok(())
 }
 fn mutate<F>(state: &UptimeState, f: F) -> Response
 where
-    F: FnOnce(&mut Config) -> Result<(StatusCode, Value), Response>,
+    F: FnOnce(&mut Config) -> Result<(StatusCode, Value), Box<Response>>,
 {
     let Ok(_lock) = WRITES.lock() else {
         return internal();
@@ -288,10 +293,10 @@ where
     let mut next = config.clone();
     let (status, body) = match f(&mut next) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if let Err(response) = persist(state, &next) {
-        return response;
+        return *response;
     }
     *config = next;
     drop(config);
@@ -315,18 +320,15 @@ pub async fn patch_settings(
     State(state): State<Arc<UptimeState>>,
     body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let Json(body) = match body {
-        Ok(value) => value,
-        Err(_) => return bad(),
-    };
+    let Ok(Json(body)) = body else { return bad() };
     let patch = match body_object(body, SETTINGS_FIELDS) {
         Ok(patch) => patch,
-        Err(err) => return err,
+        Err(err) => return *err,
     };
     mutate(&state, |config| {
         let mut data = settings(config);
-        data.as_object_mut().unwrap().extend(patch);
-        let obj = data.as_object().unwrap();
+        let obj = data.as_object_mut().ok_or_else(internal)?;
+        obj.extend(patch);
         config.site_name = serde_json::from_value(obj["site_name"].clone()).map_err(|_| bad())?;
         config.opentelemetry_endpoint =
             serde_json::from_value(obj["opentelemetry_endpoint"].clone()).map_err(|_| bad())?;
@@ -357,13 +359,10 @@ pub async fn create_service(
     State(state): State<Arc<UptimeState>>,
     body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let Json(body) = match body {
-        Ok(value) => value,
-        Err(_) => return bad(),
-    };
+    let Ok(Json(body)) = body else { return bad() };
     let mut body = match body_object(body, SITE_FIELDS) {
         Ok(body) => body,
-        Err(err) => return err,
+        Err(err) => return *err,
     };
     if !body.contains_key("id") {
         let Ok(id) = crate::config::new_site_id() else {
@@ -377,7 +376,7 @@ pub async fn create_service(
     };
     mutate(&state, |config| {
         if config.sites.iter().any(|s| s.id == site.id) {
-            return Err((StatusCode::CONFLICT, Json(json!({"error":"Service ID already exists", "errors":[{"field":"id","message":"already exists"}]}))).into_response());
+            return Err(Box::new((StatusCode::CONFLICT, Json(json!({"error":"Service ID already exists", "errors":[{"field":"id","message":"already exists"}]}))).into_response()));
         }
         let value = serde_json::to_value(&site).map_err(|_| internal())?;
         config.sites.push(site);
@@ -389,13 +388,10 @@ pub async fn patch_service(
     Path(id): Path<String>,
     body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let Json(body) = match body {
-        Ok(value) => value,
-        Err(_) => return bad(),
-    };
+    let Ok(Json(body)) = body else { return bad() };
     let patch = match body_object(body, SITE_FIELDS) {
         Ok(patch) => patch,
-        Err(err) => return err,
+        Err(err) => return *err,
     };
     if patch.contains_key("id") {
         return bad();
@@ -407,7 +403,7 @@ pub async fn patch_service(
             .find(|s| s.id == id)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "Service not found"))?;
         let mut value = serde_json::to_value(&*site).map_err(|_| internal())?;
-        value.as_object_mut().unwrap().extend(patch);
+        value.as_object_mut().ok_or_else(internal)?.extend(patch);
         *site = serde_json::from_value(value).map_err(|error| invalid_json(&error))?;
         Ok((
             StatusCode::OK,
@@ -423,7 +419,7 @@ pub async fn delete_service(
         let before = config.sites.len();
         config.sites.retain(|s| s.id != id);
         if before == config.sites.len() {
-            return Err(error(StatusCode::NOT_FOUND, "Service not found"));
+            return Err(Box::new(error(StatusCode::NOT_FOUND, "Service not found")));
         }
         Ok((StatusCode::NO_CONTENT, Value::Null))
     })
@@ -523,6 +519,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn service_crud_preserves_fields_and_rejects_invalid_updates() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json5");

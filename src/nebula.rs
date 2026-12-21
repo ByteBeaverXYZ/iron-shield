@@ -115,6 +115,10 @@ impl Inventory {
         };
         serde_json::json!({"running":s.running,"fresh":s.synced.is_some_and(|(t,_)| t.elapsed() < self.freshness),"last_success":s.synced.and_then(|(_,t)| timestamp(t)),"last_attempt":s.last_attempt.and_then(timestamp),"last_outcome":s.last_outcome,"last_error":s.last_error})
     }
+    /// Look up a host in the current inventory.
+    ///
+    /// # Errors
+    /// Returns an error if the inventory is unavailable or stale.
     pub fn host(&self, id: &str) -> Result<Option<Host>, &'static str> {
         let s = self.snapshot.read().map_err(|_| "inventory unavailable")?;
         let (at, _) = s.synced.ok_or("inventory unavailable")?;

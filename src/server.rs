@@ -249,6 +249,7 @@ async fn topcoat_peer(mut request: Request, next: Next) -> Response {
 /// # Ok(())
 /// # }
 /// ```
+#[allow(clippy::too_many_lines)]
 pub async fn run(
     port: u16,
     config_file_path_option: Option<PathBuf>,
@@ -266,8 +267,7 @@ pub async fn run(
 
     if config_rwlock
         .read()
-        .ok()
-        .is_some_and(|config| config.settings_token.is_some())
+        .is_ok_and(|config| config.settings_token.is_some())
     {
         tracing::warn!(
             "settings_token in the main configuration is no longer used; move it to the settings token file"
@@ -681,6 +681,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn mocked_defined_networking_covers_inventory_refresh_and_previews() {
         use axum::{
             extract::Query,
@@ -728,8 +729,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("settings-token"), "management-token").unwrap();
-        let mut config = crate::config::Config::default();
-        config.sites = vec![serde_json::from_value(serde_json::json!({"id":"family-service", "name":"Family", "url":"https://example.com", "tags":[], "access_groups":["family"]})).unwrap()];
+        let config = crate::config::Config { sites: vec![serde_json::from_value(serde_json::json!({"id":"family-service", "name":"Family", "url":"https://example.com", "tags":[], "access_groups":["family"]})).unwrap()], ..Default::default() };
         let state = Arc::new(UptimeState {
             config: Arc::new(RwLock::new(config)),
             history: Arc::new(RwLock::new(HashMap::new())),
@@ -905,8 +905,7 @@ mod tests {
     #[tokio::test]
     async fn manual_check_requests_coalesce_and_reject_when_worker_stops() {
         use std::sync::atomic::Ordering;
-        let mut config = crate::config::Config::default();
-        config.sites = vec![serde_json::from_value(serde_json::json!({"id":"service","name":"Service","url":"https://example.com","tags":[]})).unwrap()];
+        let config = crate::config::Config { sites: vec![serde_json::from_value(serde_json::json!({"id":"service","name":"Service","url":"https://example.com","tags":[]})).unwrap()], ..Default::default() };
         let state = Arc::new(UptimeState {
             config: Arc::new(RwLock::new(config)),
             history: Arc::new(RwLock::new(HashMap::new())),
@@ -954,8 +953,7 @@ mod tests {
     #[tokio::test]
     async fn manual_check_requests_coalesce_concurrently_and_shutdown_clears_queue() {
         use std::sync::atomic::Ordering;
-        let mut config = crate::config::Config::default();
-        config.sites = vec![serde_json::from_value(serde_json::json!({"id":"service","name":"Service","url":"https://example.com","tags":[]})).unwrap()];
+        let config = crate::config::Config { sites: vec![serde_json::from_value(serde_json::json!({"id":"service","name":"Service","url":"https://example.com","tags":[]})).unwrap()], ..Default::default() };
         let state = Arc::new(UptimeState {
             config: Arc::new(RwLock::new(config)),
             history: Arc::new(RwLock::new(HashMap::new())),
@@ -1006,8 +1004,7 @@ mod tests {
     #[tokio::test]
     async fn preview_uses_current_visibility_policy_for_blocked_and_known_hosts() {
         use http_body_util::BodyExt;
-        let mut config = crate::config::Config::default();
-        config.sites = vec![serde_json::from_value(serde_json::json!({"id":"private","name":"Private","url":"https://example.com","tags":[],"access_groups":["admin"]})).unwrap()];
+        let config = crate::config::Config { sites: vec![serde_json::from_value(serde_json::json!({"id":"private","name":"Private","url":"https://example.com","tags":[],"access_groups":["admin"]})).unwrap()], ..Default::default() };
         let state = Arc::new(UptimeState {
             config: Arc::new(RwLock::new(config)),
             history: Arc::new(RwLock::new(HashMap::new())),

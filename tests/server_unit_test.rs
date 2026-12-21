@@ -37,6 +37,7 @@ async fn find_available_port() -> Option<u16> {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn test_server_starts_and_serves_index() {
     // Create a temporary config file
     let directory = tempfile::tempdir().unwrap();
@@ -153,11 +154,12 @@ async fn test_server_starts_and_serves_index() {
         .await
         .unwrap();
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
-    assert!(
-        !invalid.json::<serde_json::Value>().await.unwrap()["errors"]
+    assert_ne!(
+        invalid.json::<serde_json::Value>().await.unwrap()["errors"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     assert_eq!(
         client
